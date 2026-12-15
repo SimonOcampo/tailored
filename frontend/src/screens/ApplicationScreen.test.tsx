@@ -9,6 +9,8 @@ import type { ApplicationDetail } from "../types";
 vi.mock("../api", () => ({
   // PersonProvider, mounted for real in one test below, loads people with this.
   listProfiles: vi.fn(),
+  request: vi.fn().mockResolvedValue({matches:[]}),
+  jsonInit: vi.fn(),
   getApplication: vi.fn(),
   pasteJobText: vi.fn(),
   updateContent: vi.fn(),
@@ -175,10 +177,13 @@ describe("ApplicationScreen", () => {
     vi.mocked(api.getApplication).mockResolvedValue({
       ...base,
       status: "error",
-      error_message: "boom",
+      error_message: "[tailor] DeepSeek reached its token limit again after an automatic retry.",
     });
     renderAt();
     expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.getByText(/DeepSeek reached its token limit/)).toBeInTheDocument();
+    expect(screen.getByText(/Retry runs the full generation process/)).toBeInTheDocument();
+    expect(screen.queryByText(/API key|network/i)).not.toBeInTheDocument();
   });
 
   it("logs a timeline entry", async () => {

@@ -116,8 +116,11 @@ def test_one_page_selection_is_measured_and_does_not_mutate_source(tmp_path):
         if section.type in {"experience", "projects"}:
             for item in section.items:
                 item.bullets = ["Built source-backed services with Python and PostgreSQL for document review and validation workflows." for _ in range(8)]
+    projects = next(s for s in resume.sections if s.type == "projects")
+    projects.items[-1].bullets.append("Checked OpenAPI drift in CI to catch breaking API changes.")
     before = resume.model_dump_json()
-    fitted = prepare_resume(resume, "slate", one_page=True)
+    fitted = prepare_resume(resume, "slate", one_page=True,
+                            tailoring_notes='QA automation\nEvidence: "Checked OpenAPI drift"')
     assert resume.model_dump_json() == before
     assert fitted.contact == resume.contact
     assert any(s.type == "education" for s in fitted.sections)
@@ -126,4 +129,59 @@ def test_one_page_selection_is_measured_and_does_not_mutate_source(tmp_path):
     render_pdf(render_resume_html(fitted, "slate"), path)
     reader = PdfReader(path)
     assert len(reader.pages) == 1
+    assert "Checked OpenAPI drift" in reader.pages[0].extract_text()
     assert fitted.contact.authorization_note in reader.pages[0].extract_text()
+
+
+@pytest.mark.pdf
+def test_trimming_an_unrelated_role_moves_api_evidence_above_midpoint():
+    from backend.app.services.render import prepare_tailored_resume
+
+    resume = _full_resume()
+    work = next(s for s in resume.sections if s.type == "experience")
+    projects = next(s for s in resume.sections if s.type == "projects")
+    resume.headline = resume.summary = ""
+    resume.sections = [s for s in resume.sections if s.type in {"education", "experience", "projects"}]
+    work.items = work.items[:1]
+    projects.items = projects.items[:1]
+    work_proof = "Built a React intake form to collect contracts for review."
+    api_proof = "Generated TypeScript types from FastAPI to keep the frontend and backend in sync."
+    work.items[0].bullets = [work_proof]
+    projects.items[0].bullets = [api_proof]
+    unrelated = work.items[0].model_copy(deep=True)
+    unrelated.role = "Workshop Assistant"
+    unrelated.bullets = ["Coordinated workshop attendance and meeting room bookings."] * 8
+    work.items.insert(0, unrelated)
+    notes = 'Evidence: "Built a React intake form" "Generated TypeScript types"'
+    buried = prepare_tailored_resume(resume, "slate", tailoring_notes=notes)
+    assert api_proof in buried.placement.late
+
+    work.items.pop(0)
+    revised = prepare_tailored_resume(resume, "slate", tailoring_notes=notes)
+    assert revised.placement.early == (work_proof, api_proof)
+    assert not revised.placement.late
+
+
+@pytest.mark.pdf
+@pytest.mark.parametrize(("page_size", "midpoint"), [("Letter", 5.5), ("A4", 5.846)])
+def test_pdf_placement_checks_the_full_bullet_and_later_pages(tmp_path, page_size, midpoint):
+    from backend.app.services.render import _measure_evidence, render_pdf
+
+    path = tmp_path / "positions.pdf"
+    render_pdf(f"""
+        <main style="position:relative; font:16px Arial">
+          <div style="position:absolute; top:1in">Used databases for inventory.</div>
+          <div style="position:absolute; top:{midpoint - 0.8}in">
+            Built API types<br>to keep clients in sync.
+          </div>
+        </main>
+        <div style="break-before:page; padding-top:1in">Tested forms in a browser.</div>
+    """, path, page_size)
+    evidence = (
+        "Used databases for inventory.", "Built API types to keep clients in sync.",
+        "Tested forms in a browser.", "Text the renderer did not extract.",
+    )
+    placement = _measure_evidence(path.read_bytes(), evidence)
+    assert placement.early == evidence[:1]
+    assert placement.late == evidence[1:3]
+    assert placement.unmeasurable == evidence[3:]

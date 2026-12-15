@@ -23,7 +23,7 @@ import type {
 
 const API = "/api";
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API}${path}`, init);
   if (!res.ok) {
     let detail = res.statusText;
@@ -42,7 +42,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-function jsonInit(method: string, body: unknown): RequestInit {
+export function jsonInit(method: string, body: unknown): RequestInit {
   return {
     method,
     headers: { "Content-Type": "application/json" },
@@ -119,7 +119,7 @@ export function createApplications(
   jobs: JobRequest[],
   defaultDepth?: Depth,
   defaultTemplate?: TemplateName,
-  generate: boolean = true
+  generate: boolean = false
 ): Promise<ApplicationDetail[]> {
   return request<ApplicationDetail[]>(
     "/applications/batch",
@@ -174,7 +174,7 @@ export function deleteApplication(id: number): Promise<{ deleted: number }> {
 }
 
 export function generateApplication(id: number): Promise<ApplicationDetail> {
-  return request<ApplicationDetail>(`/applications/${id}/generate`, { method: "POST" });
+  return request<ApplicationDetail>(`/applications/${id}/generate?resume_only=true`, { method: "POST" });
 }
 
 export function listEvents(id: number): Promise<ApplicationEvent[]> {
@@ -226,7 +226,7 @@ export async function fetchEditPreview(id: number): Promise<string> {
 
 export function regenerate(id: number, feedback: string): Promise<ApplicationDetail> {
   return request<ApplicationDetail>(
-    `/applications/${id}/regenerate`,
+    `/applications/${id}/regenerate?resume_only=true`,
     jsonInit("POST", { feedback })
   );
 }

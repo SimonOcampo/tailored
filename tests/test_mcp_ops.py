@@ -23,6 +23,7 @@ from backend.app.models import (
     Job,
     Profile,
     ResearchBrief,
+    get_resume,
     set_contact,
     set_master_profile,
 )
@@ -39,9 +40,13 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 POSTING_TEXT = (
-    "Senior Backend Engineer at Northwind Labs. Python, FastAPI, PostgreSQL, "
+    "Senior Backend Engineer at Northwind Labs. Requirements: Python, FastAPI, PostgreSQL, "
     "event-driven pipelines. Remote friendly."
 )
+
+
+def _parsed_short():
+    return json.loads((Path(__file__).parent / "golden" / "parsed_short.json").read_text())
 
 
 def _fixture(name: str) -> dict:
@@ -81,6 +86,7 @@ def _create_app(engine, profile_id: int, template: str = "slate") -> int:
         engine, profile_id, "https://jobs.example.com/senior-backend",
         POSTING_TEXT, template,
     )
+    mcp_ops.save_parsed_posting(engine, created["application_id"], _parsed_short())
     return created["application_id"]
 
 
@@ -90,6 +96,39 @@ def _save_tailor(engine, data_dir, app_id: int, tailor: dict) -> dict:
         tailor["resume"], tailor["cover_letter_md"],
         tailor.get("tailoring_notes", ""),
     )
+
+
+def test_missing_evidence_can_be_corrected_before_export(engine, profile_id, tmp_path, pdf_faked):
+    app_id = _create_app(engine, profile_id)
+    draft = _fixture("tailor")
+    draft["tailoring_notes"] = 'Evidence: "not present in any bullet"'
+    with pytest.raises(mcp_ops.McpOpsError, match="unique, exact"):
+        _save_tailor(engine, tmp_path, app_id, draft)
+    with Session(engine) as session:
+        assert session.get(Application, app_id).resume_json is None
+        assert not session.exec(select(ApplicationVersion)).all()
+    draft["tailoring_notes"] = 'Evidence: "FastAPI event-ingestion service"'
+    _save_tailor(engine, tmp_path, app_id, draft)
+    assert mcp_ops.get_application(engine, app_id)["status"] == "ready"
+
+
+@pytest.mark.pdf
+def test_save_returns_placement_from_the_exported_pdf(engine, profile_id, tmp_path):
+    app_id = _create_app(engine, profile_id)
+    draft = _fixture("tailor")
+    draft["tailoring_notes"] = 'Evidence: "FastAPI event-ingestion service"'
+    response = _save_tailor(engine, tmp_path, app_id, draft)
+    pdf = (Path(response["export_dir"]) / "resume.pdf").read_bytes()
+    with Session(engine) as session:
+        app = session.get(Application, app_id)
+        evidence = render.cited_bullets(get_resume(app), app.tailoring_notes)
+    measured = render._measure_evidence(pdf, evidence)
+    assert measured.early or measured.late
+    assert response["resume_placement"] == {
+        "early": list(measured.early),
+        "late": list(measured.late),
+        "unmeasurable": [],
+    }
 
 
 # --- workflow guide ---
@@ -196,7 +235,6 @@ def test_list_templates_matches_gallery_metadata():
 
 def test_mcp_can_store_no_contacts_without_an_api_key(engine, profile_id, tmp_path, pdf_faked):
     app_id = _create_app(engine, profile_id)
-    mcp_ops.save_parsed_posting(engine, app_id, _fixture("parse_posting"))
     _save_tailor(engine, tmp_path, app_id, _fixture("tailor"))
     result = mcp_ops.save_outreach(engine, app_id, {
         "status": "no_contacts", "contacts": [], "notes": "Public pages were unavailable."
@@ -208,7 +246,6 @@ def test_mcp_can_store_no_contacts_without_an_api_key(engine, profile_id, tmp_pa
 def test_mcp_rejects_unsubstantiated_outreach_without_changing_the_resume(engine, profile_id, tmp_path, pdf_faked):
     from test_outreach import lead, draft
     app_id = _create_app(engine, profile_id)
-    mcp_ops.save_parsed_posting(engine, app_id, _fixture("parse_posting"))
     _save_tailor(engine, tmp_path, app_id, _fixture("tailor"))
     with pytest.raises(mcp_ops.McpOpsError, match="public evidence"):
         mcp_ops.save_outreach(engine, app_id, {"status": "ready", "contacts": [
@@ -240,7 +277,7 @@ def test_full_flow_reaches_ready(engine, profile_id, tmp_path, pdf_faked):
     assert created["status"] == "tailoring"
     assert "save_parsed_posting" in created["next"]
 
-    parsed_result = mcp_ops.save_parsed_posting(engine, app_id, _fixture("parse_posting"))
+    parsed_result = mcp_ops.save_parsed_posting(engine, app_id, _parsed_short())
     assert parsed_result["company"] == "Northwind Labs"
     assert parsed_result["title"] == "Senior Backend Engineer"
 
@@ -250,7 +287,7 @@ def test_full_flow_reaches_ready(engine, profile_id, tmp_path, pdf_faked):
     export_dir = Path(result["export_dir"])
     assert set(result["files"]) == set(mcp_ops.EXPORT_FILES)
     assert (export_dir / "resume.pdf").read_bytes() == b"%PDF-1.4 fake"
-    assert (export_dir / "resume.txt").read_text(encoding="utf-8")
+    assert (export_dir / "cover_letter.txt").read_text(encoding="utf-8")
 
     with Session(engine) as session:
         app = session.get(Application, app_id)
@@ -1225,3 +1262,16 @@ def test_the_clean_fixture_still_saves(engine, profile_id, tmp_path, pdf_faked):
     app_id = _create_app(engine, profile_id)
     result = _save_tailor(engine, tmp_path, app_id, _fixture("tailor"))
     assert result["status"] == "ready"
+
+
+def test_queued_posting_requires_text_and_evidence(engine, profile_id, tmp_path):
+    queued = mcp_ops.queue_jobs(engine, profile_id, ["https://jobs.example.com/job"])[0]
+    app_id = queued["application_id"]
+    with pytest.raises(mcp_ops.McpOpsError, match="save_parsed_posting"):
+        _save_tailor(engine, tmp_path, app_id, _fixture("tailor"))
+    for text in ("", "https://example.com/job", POSTING_TEXT.replace("Python", "PHP")):
+        with pytest.raises(mcp_ops.McpOpsError):
+            mcp_ops.save_parsed_posting(engine, app_id, _parsed_short(), text)
+    mcp_ops.save_parsed_posting(engine, app_id, _parsed_short(), POSTING_TEXT)
+    with Session(engine) as session:
+        assert session.get(Job, session.get(Application, app_id).job_id).raw_text == POSTING_TEXT

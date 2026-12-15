@@ -160,8 +160,7 @@ export default function SettingsScreen() {
           <div className="field">
             <label className="field-label">Web app (this browser)</label>
             <p className="muted">
-              Applications you create on the Add Jobs page are generated with the DeepSeek API,
-              billed to your API key.
+              Match Jobs and resume reuse are free. Paid generation uses your DeepSeek API key.
             </p>
             <p>
               {settings.api_key_set ? (

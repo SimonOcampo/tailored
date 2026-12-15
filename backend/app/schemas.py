@@ -90,6 +90,11 @@ class MasterProfile(BaseModel):
 
 # --- Posting analysis + research ---
 
+class RequirementSource(BaseModel):
+    requirement: str
+    quote: str
+
+
 class ParsedPosting(BaseModel):
     title: str
     company: str
@@ -97,6 +102,10 @@ class ParsedPosting(BaseModel):
     must_haves: list[str] = Field(default_factory=list)
     nice_to_haves: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
+    responsibilities: list[str] = Field(default_factory=list)
+    location: Optional[str] = None
+    work_arrangement: Optional[str] = None
+    sources: list[RequirementSource] = Field(default_factory=list)
     seniority: Optional[str] = None
     tone: Optional[str] = None
 
@@ -124,7 +133,7 @@ class ContactLead(BaseModel):
 
 
 class ContactResearch(BaseModel):
-    contacts: list[ContactLead] = Field(default_factory=list, max_length=3)
+    contacts: list[ContactLead] = Field(default_factory=list, max_length=10)
     notes: str = ""
 
 
@@ -147,9 +156,10 @@ class OutreachDrafts(BaseModel):
 
 
 class OutreachContact(ContactLead):
-    email_subject: str = Field(min_length=1, max_length=120)
-    email_body: str = Field(min_length=1, max_length=900)
-    linkedin_message: str = Field(min_length=1, max_length=280)
+    # The built-in workflow retains verified channels even on drafting failure.
+    email_subject: str = Field(max_length=120)
+    email_body: str = Field(max_length=900)
+    linkedin_message: str = Field(max_length=280)
 
     _short_email = field_validator("email_body")(OutreachDraft.short_email.__func__)
 
@@ -247,7 +257,15 @@ class ResumeDoc(BaseModel):
     sections: list[ResumeSection] = Field(default_factory=list)
 
 
+class MatchEvidence(BaseModel):
+    requirement: str
+    profile_quote: str = ""
+    resume_quote: str = ""
+    assessment: Literal["supported", "gap", "uncertain"] = "uncertain"
+
+
 class TailorResult(BaseModel):
+    matches: list[MatchEvidence] = Field(default_factory=list)
     resume: ResumeDoc
     cover_letter_md: str
     tailoring_notes: str = ""
@@ -267,6 +285,7 @@ class UsageInfo(BaseModel):
 
 
 class FetchResult(BaseModel):
+    renderable: bool = False
     status: Literal["fetched", "needs_paste"]
     text: str = ""
     reason: str = ""

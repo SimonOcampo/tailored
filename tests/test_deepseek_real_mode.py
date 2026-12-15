@@ -86,6 +86,42 @@ def test_effort_fits_short_drafts_and_substantive_authoring(task, effort):
     assert stub.calls[0]["output_config"] == {"effort": effort}
 
 
+def tailor_request(client):
+    return client.structured(task="tailor", system="Source facts only", user_content="Posting",
+                             schema_model=ParsedPosting, max_tokens=32000)
+
+
+def test_tailor_restarts_at_low_effort_and_counts_both_attempts():
+    client, stub = service([message('{"title":', reason="max_tokens", out=32000, cache=7), message()])
+    result, usage = tailor_request(client)
+    assert result.company == "Example"
+    first, retry = stub.calls
+    assert first["output_config"] == {"effort": "high"}
+    assert retry == {**first, "output_config": {"effort": "low"}}
+    assert retry["messages"] == [{"role": "user", "content": "Posting"}]
+    assert retry["max_tokens"] == 32000
+    assert (usage.input_tokens, usage.output_tokens) == (27, 32005)
+    assert usage.cost_usd == compute_cost(27, 32005, 7)
+
+
+def test_tailor_truncation_during_json_correction_restarts_only_once():
+    client, stub = service([message("invalid"), message(reason="max_tokens"), message(reason="max_tokens")])
+    with pytest.raises(DeepSeekError, match="token limit again after an automatic retry"):
+        tailor_request(client)
+    first, correction, retry = stub.calls
+    assert len(correction["messages"]) == 3
+    assert retry["messages"] == first["messages"]
+    assert retry["output_config"] == {"effort": "low"}
+
+
+@pytest.mark.parametrize("failure", [message(reason="refusal"), error(401)])
+def test_tailor_does_not_retry_refusal_or_authentication(failure):
+    client, stub = service([failure])
+    with pytest.raises(DeepSeekError):
+        tailor_request(client)
+    assert len(stub.calls) == 1
+
+
 def test_deepseek_credentials_and_fixed_host_ignore_old_environment(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "wrong-provider-key")
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "wrong-provider-token")

@@ -49,7 +49,7 @@ function renderScreen(opts?: PersonTestOptions) {
  */
 async function enterUrls(value: string): Promise<HTMLElement> {
   fireEvent.change(screen.getByPlaceholderText("https://..."), { target: { value } });
-  const submit = screen.getByRole("button", { name: /add and generate/i });
+  const submit = screen.getByRole("button", { name: /match jobs/i });
   await waitFor(() => expect(submit).toBeEnabled());
   return submit;
 }
@@ -67,10 +67,10 @@ describe("AddJobsScreen", () => {
     await screen.findByText(/Generated with your DeepSeek API key/i);
     fireEvent.change(screen.getByLabelText("Job input"), { target: { value: "description" } });
     fireEvent.change(screen.getByLabelText("Job description"), { target: { value: "Backend Engineer at Acme. Requirements: Python and SQL." } });
-    fireEvent.click(screen.getByRole("button", { name: /add and generate/i }));
+    fireEvent.click(screen.getByRole("button", { name: /match jobs/i }));
     await waitFor(() => expect(api.createApplications).toHaveBeenCalledWith(
       JORDAN.id, [{ url: "", posting_text: "Backend Engineer at Acme. Requirements: Python and SQL.", depth: "standard", template: "slate" }],
-      "standard", "slate", true
+      "standard", "slate", false
     ));
   });
 
@@ -105,8 +105,7 @@ describe("AddJobsScreen", () => {
   it("sends generate:false when saving without generating", async () => {
     renderScreen();
     await enterUrls("https://example.com/a\nhttps://example.com/b");
-    fireEvent.click(screen.getByLabelText(/save without generating/i));
-    fireEvent.click(screen.getByRole("button", { name: /save for later/i }));
+    fireEvent.click(screen.getByRole("button", { name: /match jobs/i }));
 
     await waitFor(() =>
       expect(api.createApplications).toHaveBeenCalledWith(
@@ -119,19 +118,13 @@ describe("AddJobsScreen", () => {
     );
   });
 
-  it("generates immediately by default", async () => {
+  it("offers the existing application when a URL is already tracked", async () => {
     renderScreen();
-    fireEvent.click(await enterUrls("https://example.com/a"));
-
-    await waitFor(() =>
-      expect(api.createApplications).toHaveBeenCalledWith(
-        1,
-        [{ url: "https://example.com/a", depth: "standard", template: "slate" }],
-        "standard",
-        "slate",
-        true
-      )
-    );
+    vi.mocked(api.createApplications).mockResolvedValue([{id:7, duplicate:true, url:"https://example.com/a"} as Awaited<ReturnType<typeof api.createApplications>>[number]]);
+    const submit = await enterUrls("https://example.com/a");
+    expect(screen.queryByLabelText(/generate immediately/i)).toBeNull();
+    fireEvent.click(submit);
+    expect(await screen.findByText("Open saved job")).toHaveAttribute("href", "/applications/7");
   });
 
   it("renders template options from the API, not a hardcoded list", async () => {
@@ -248,7 +241,7 @@ describe("AddJobsScreen and the current person", () => {
         [{ url: "https://a.example/j1", depth: "deep", template: "meridian" }],
         "deep",
         "meridian",
-        true
+        false
       )
     );
     expect(await screen.findByText("Dashboard stub")).toBeInTheDocument();
@@ -263,7 +256,7 @@ describe("AddJobsScreen and the current person", () => {
     fireEvent.change(screen.getByPlaceholderText("https://..."), {
       target: { value: "https://a.example/j1" },
     });
-    const submit = screen.getByRole("button", { name: /add and generate/i });
+    const submit = screen.getByRole("button", { name: /match jobs/i });
 
     expect(submit).toBeDisabled();
     fireEvent.click(submit);
@@ -284,7 +277,7 @@ describe("AddJobsScreen and the current person", () => {
     fireEvent.change(screen.getByPlaceholderText("https://..."), {
       target: { value: "https://a.example/j1" },
     });
-    expect(screen.getByRole("button", { name: /add and generate/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /match jobs/i })).toBeDisabled();
   });
 
   it("disables submit on a switch until the new person's settings land", async () => {
@@ -338,7 +331,7 @@ describe("AddJobsScreen and the current person", () => {
         [{ url: "https://a.example/j1", depth: "deep", template: "meridian" }],
         "deep",
         "meridian",
-        true
+        false
       )
     );
   });
@@ -368,7 +361,7 @@ describe("AddJobsScreen and the current person", () => {
     fireEvent.change(screen.getByPlaceholderText("https://..."), {
       target: { value: "https://a.example/j1" },
     });
-    expect(screen.getByRole("button", { name: /add and generate/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /match jobs/i })).toBeDisabled();
     expect(api.getSettings).not.toHaveBeenCalled();
   });
 
@@ -381,6 +374,6 @@ describe("AddJobsScreen and the current person", () => {
     fireEvent.change(screen.getByPlaceholderText("https://..."), {
       target: { value: "https://a.example/j1" },
     });
-    expect(screen.getByRole("button", { name: /add and generate/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /match jobs/i })).toBeDisabled();
   });
 });

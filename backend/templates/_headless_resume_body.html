@@ -12,7 +12,7 @@
 {% for section_index in section_order %}{% set section = resume.sections[section_index] %}{% set spath = 'sections.' ~ section_index %}
 <section class="section section-{{ section.type }}{% if section.type == 'certifications' and has_education %} continued-education{% endif %}"{{ ed.node(spath) }}>
   {% set section_label = ('Education & Certificates' if has_certifications else 'Education') if section.type == 'education' else ('Certificates' if section.type == 'certifications' and not has_education else ('Work History' if section.type == 'experience' else section.title)) %}
-  <h2 class="section-title">{{ ed.field(section_label, spath ~ '.title') }}{{ ed.remove(spath, 'section') }}</h2>
+  {% if section.type != "skills" or section.groups|length != 1 %}<h2 class="section-title">{{ ed.field(section_label, spath ~ '.title') }}{{ ed.remove(spath, 'section') }}</h2>{% endif %}
 
   {% if section.type == "experience" %}
     {% for item in section.items %}{% set ipath = spath ~ '.items.' ~ loop.index0 %}

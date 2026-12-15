@@ -352,3 +352,25 @@ a { color: var(--accent); }
 :root[data-theme="dark"] .badge-applied { background: rgba(167, 139, 250, 0.22); color: #C4B5FD; }
 :root[data-theme="dark"] .badge-offer { background: rgba(16, 185, 129, 0.22); color: #6EE7B7; }
 :root[data-theme="dark"] .badge-rejection { background: rgba(248, 113, 113, 0.22); color: #FCA5A5; }
+
+.library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 1rem;
+}
+.library-grid .card { display: flex; flex-direction: column; margin: 0; overflow-wrap: anywhere; }
+.library-grid h3 { margin: 0; }
+.library-grid button { align-self: flex-start; margin-top: auto; }
+.library-match { border-top: 1px solid var(--border); padding: 1rem 0; overflow-wrap: anywhere; }
+.library-match .card { margin-top: 1rem; box-shadow: none; }
+.library-preview { width: 100%; height: 70vh; background: white; border: 1px solid var(--border); }
+.nav-inner { flex-wrap: wrap; }
+
+.match-summary { min-width: 10rem; font-size: .9rem; white-space: normal; }
+.match-verdict { display: block; font-size: 1.15rem; margin: .75rem 0; }
+.library-match details, .email-panel details { margin-top: 1rem; }
+.library-match summary, .email-panel summary { cursor: pointer; }
+.email-panel .field { display: grid; gap: .35rem; margin: .85rem 0; }
+.email-panel textarea { line-height: 1.5; }
+.email-panel .card { overflow-wrap: anywhere; }
+.email-panel .row { flex-wrap: wrap; }

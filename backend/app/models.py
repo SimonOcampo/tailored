@@ -114,7 +114,13 @@ class Application(SQLModel, table=True):
     version: int = 1
     resume_json: Optional[str] = None       # ResumeDoc
     cover_letter_md: Optional[str] = None
+    library_id: Optional[int] = None
+    guide_json: Optional[str] = None
+    match_json: Optional[str] = None
     tailoring_notes: Optional[str] = None
+    recommendation_json: Optional[str] = None
+    email_json: Optional[str] = None
+    resume_only: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
     outreach_json: Optional[str] = None     # OutreachPlan; additive, no old data rewritten
     input_tokens: int = 0
     output_tokens: int = 0
@@ -130,7 +136,26 @@ class ApplicationVersion(SQLModel, table=True):
     version: int
     resume_json: str
     cover_letter_md: str
+    library_id: Optional[int] = None
+    guide_json: Optional[str] = None
+    match_json: Optional[str] = None
     tailoring_notes: str = ""
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
+class LibraryResume(SQLModel, table=True):
+    """Immutable content. A replacement retires its predecessor."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    profile_id: int = Field(foreign_key="profile.id", index=True)
+    name: str
+    version: int = 1
+    previous_id: Optional[int] = None
+    source_id: int
+    resume_json: str
+    guide_json: str
+    fingerprint: str
+    pending_review: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    retired: bool = False
     created_at: datetime = Field(default_factory=_utcnow)
 
 
@@ -229,4 +254,6 @@ def get_resume(a: Application) -> ResumeDoc | None:
 
 
 def set_resume(a: Application, r: ResumeDoc) -> None:
+    if a.match_json and get_resume(a) != r:
+        a.match_json = None
     a.resume_json = r.model_dump_json()

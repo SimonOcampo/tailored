@@ -17,7 +17,7 @@ from sqlmodel import Session, select
 from ..models import (
     Application,
     ApplicationEvent,
-    ApplicationVersion,
+    ApplicationVersion, LibraryResume,
     Job,
     Profile,
     ResearchBrief,
@@ -199,6 +199,8 @@ def remove_person(session: Session, data_dir: Path, profile: Profile,
             delete_application_rows(session, row)
         for doc in docs:
             session.delete(doc)
+        for entry in session.exec(select(LibraryResume).where(LibraryResume.profile_id == profile.id)):
+            session.delete(entry)
         session.delete(profile)
         session.commit()
     except Exception:

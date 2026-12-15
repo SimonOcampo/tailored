@@ -336,7 +336,7 @@ def style_report(
     return violations
 
 
-def check_style(resume: ResumeDoc, cover_md: str) -> list[str]:
+def check_style(resume: ResumeDoc | None, cover_md: str) -> list[str]:
     """Human-readable violations of the voice contract. Empty list = clean.
 
     Mirrors verify_truthfulness's contract exactly, so both gates read the same

@@ -48,7 +48,7 @@ Slot map (`word/document.xml`, zero-based body paragraph indexes):
 
 `headless_resume.html`, `_headless_resume_body.html`, and `resume_guide.css` own
 the HTML/PDF adaptation. Education and certifications are displayed together
-first, then work, projects, and optional supported Skills/Additional sections.
+first, then a single Technical skills line, work, projects and optional additional sections.
 The original section indexes remain in edit paths despite visual ordering;
 rendering never mutates saved ResumeDoc facts. Optional headline/summary remains
 available for explicit candidate direction. Cover letters retain their chosen

@@ -1,6 +1,7 @@
 """FastAPI application factory: API routes, demo seeding, SPA static serving."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -32,7 +33,12 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             # already-running asyncio loop, so it must be offloaded to a
             # worker thread rather than awaited directly here.
             await run_in_threadpool(demo.seed_demo, engine, app.state.deepseek, settings.data_dir)
-        yield
+        from .services.pipeline import recover_matching
+        recovery = asyncio.create_task(run_in_threadpool(recover_matching, engine))
+        try:
+            yield
+        finally:
+            await recovery
 
     app = FastAPI(title="Tailored", lifespan=lifespan)
     app.state.settings = settings

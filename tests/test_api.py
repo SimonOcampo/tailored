@@ -225,7 +225,7 @@ def test_build_master_profile_claude_error_returns_502(client, monkeypatch):
 
 def make_application(client, pid: int, **job_kwargs) -> int:
     job = {"url": "https://jobs.example.com/posting", **job_kwargs}
-    resp = client.post("/api/applications/batch", json={"profile_id": pid, "jobs": [job]})
+    resp = client.post("/api/applications/batch", json={"profile_id": pid, "generate": True, "jobs": [job]})
     assert resp.status_code == 200, resp.text
     return resp.json()[0]["id"]
 
@@ -238,6 +238,7 @@ def test_batch_creates_applications_and_schedules(client):
             {"url": "https://jobs.example.com/a"},
             {"url": "https://jobs.example.com/b", "depth": "deep", "template": "terminal"},
         ],
+        "generate": True,
         "default_depth": "quick",
     })
     assert resp.status_code == 200, resp.text
@@ -423,18 +424,13 @@ def test_export_downloads(client):
 
     export_dir = Path(client.app.state.settings.data_dir) / "exports" / str(app_id)
     export_dir.mkdir(parents=True, exist_ok=True)
-    (export_dir / "resume.txt").write_text("AVERY KIM", encoding="utf-8")
-    ok = client.get(f"/api/applications/{app_id}/exports/resume.txt")
+    (export_dir / "resume.pdf").write_bytes(b"%PDF")
+    ok = client.get(f"/api/applications/{app_id}/exports/resume.pdf")
     assert ok.status_code == 200
-    assert ok.text == "AVERY KIM"
-    from backend.app.schemas import ResumeDoc
-    from backend.app.services.headless_docx import render_resume_docx
-
-    render_resume_docx(ResumeDoc.model_validate(VALID_RESUME), export_dir / "resume.docx")
-    word = client.get(f"/api/applications/{app_id}/exports/resume.docx")
-    assert word.status_code == 200
-    assert word.content == (export_dir / "resume.docx").read_bytes()
-    assert 'filename="resume.docx"' in word.headers["content-disposition"]
+    assert ok.content == b"%PDF"
+    for name in ("resume.docx", "resume.html", "resume.txt", "cover_letter.pdf"):
+        (export_dir / name).write_bytes(b"old")
+        assert client.get(f"/api/applications/{app_id}/exports/{name}").status_code == 404
 
 
 def test_settings_round_trip(client):

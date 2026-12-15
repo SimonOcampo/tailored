@@ -6,7 +6,7 @@ import respx
 
 from backend.app.services.fetcher import MIN_POSTING_CHARS, fetch_posting
 
-JOB_URL = "https://jobs.example.com/senior-backend"
+JOB_URL = "https://93.184.216.34/senior-backend"  # public IP, intercepted by respx
 
 JOB_HTML = """<!doctype html>
 <html>
@@ -352,7 +352,8 @@ def test_the_page_text_floor_is_exactly_min_posting_chars(monkeypatch):
         "backend.app.services.fetcher.trafilatura.extract",
         lambda *args, **kwargs: "x" * MIN_POSTING_CHARS,
     )
-    assert fetch_posting(JOB_URL).status == "fetched"
+    # A large opaque token is not a description, even above the size floor.
+    assert fetch_posting(JOB_URL).status == "needs_paste"
 
 
 def test_the_floor_matches_the_figure_the_agent_guide_gives():
@@ -389,3 +390,46 @@ def test_an_extractor_failure_without_json_ld_returns_needs_paste(monkeypatch):
     result = fetch_posting(JOB_URL)
     assert result.status == "needs_paste"
     assert result.reason == "no extractable text"
+
+
+@pytest.mark.pdf
+def test_browser_extracts_rendered_posting_without_external_network(monkeypatch):
+    import json
+    from backend.app.services import fetcher
+
+    page = "<html><body><script>document.body.innerHTML = " + json.dumps(JOB_HTML) + "</script></body></html>"
+    monkeypatch.setattr(fetcher, "public_response", lambda *args, **kwargs: httpx.Response(200, html=page))
+    result = fetcher.render_posting(JOB_URL)
+    assert result.status == "fetched", result.reason
+    assert "fleet telemetry platform" in result.text
+
+
+def test_ats_structured_description_wins_over_configuration():
+    import json
+    from backend.app.services.fetcher import extract_html
+
+    data = {"props": {"pageProps": {"job": {"title": "Backend Engineer", "description": JOB_HTML}}}}
+    result = extract_html('<script id="__NEXT_DATA__">' + json.dumps(data) + '</script><p>' +
+                          json.dumps({"configs": ["position"] * 150}) + "</p>")
+    assert result.status == "fetched"
+    assert "Requirements" in result.text
+    assert "configs" not in result.text
+
+
+def test_custom_greenhouse_page_checks_canonical_url_and_job_id(monkeypatch):
+    from backend.app.services import fetcher
+
+    url = "https://careers.acme.example/jobs/123?gh_jid=123"
+    record = dict(id=123, absolute_url=url, company_name="Acme", title="Backend Engineer",
+                  content=JOB_HTML, location={"name": "Portland"})
+    def public(target, **kwargs):
+        if target == url:
+            return httpx.Response(200, html=SPA_SHELL.format(ld=""), request=httpx.Request("GET", url))
+        assert target == "https://boards-api.greenhouse.io/v1/boards/acme/jobs/123"
+        return httpx.Response(200, json=record)
+    monkeypatch.setattr(fetcher, "public_response", public)
+    assert "fleet telemetry platform" in fetch_posting(url).text
+    record["id"] = 321
+    assert fetch_posting(url).status == "needs_paste"
+    record.update(id=123, absolute_url="https://careers.other.example/jobs/123")
+    assert fetch_posting(url).status == "needs_paste"

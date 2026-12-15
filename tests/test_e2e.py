@@ -24,7 +24,7 @@ from backend.app.services.deepseek import DeepSeekService
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES_DIR = PROJECT_ROOT / "backend" / "app" / "fixtures"
 
-POSTING_URL = "https://jobs.example.com/postings/senior-backend-4471"
+POSTING_URL = "https://93.184.216.34/postings/senior-backend-4471"
 
 POSTING_HTML = """<!DOCTYPE html>
 <html>
@@ -68,13 +68,7 @@ Skills: Python, FastAPI, SQL, Docker, TypeScript, React, testing, observability.
 Education: bachelor's degree in a technical field.
 """
 
-EXPORT_KINDS = (
-    "resume.pdf",
-    "resume.html",
-    "resume.txt",
-    "cover_letter.pdf",
-    "cover_letter.txt",
-)
+EXPORT_KINDS = ("resume.pdf", "cover_letter.txt")
 
 
 def _reset_settings_cache() -> None:
@@ -163,6 +157,7 @@ def _run_full_flow(client: TestClient, engine, deepseek: DeepSeekService) -> int
         "/api/applications/batch",
         json={
             "profile_id": profile_id,
+            "generate": True,
             "jobs": [
                 {"url": POSTING_URL, "depth": "standard", "template": "slate"}
             ],
@@ -201,15 +196,15 @@ def _run_full_flow(client: TestClient, engine, deepseek: DeepSeekService) -> int
     assert _first_experience_company(tailor) in r.text
     assert tailor["resume"]["contact"]["name"] in r.text
 
-    # 8. All five export endpoints serve files.
+    # 8. Both export endpoints serve files.
     for kind in EXPORT_KINDS:
         r = client.get(f"/api/applications/{app_id}/exports/{kind}")
         assert r.status_code == 200, f"export {kind} -> {r.status_code}"
 
-    # 9. ATS text starts with the fixture contact name uppercased.
-    r = client.get(f"/api/applications/{app_id}/exports/resume.txt")
-    assert r.status_code == 200
-    assert r.text.startswith(tailor["resume"]["contact"]["name"].upper())
+    # 9. Cover letters download as plain text.
+    r = client.get(f"/api/applications/{app_id}/exports/cover_letter.txt")
+    assert "text/plain" in r.headers["content-type"]
+    assert r.text.replace("\r\n", "\n") == tailor["cover_letter_md"]
 
     # 10. Application listing shows cost fields.
     r = client.get(f"/api/applications?profile_id={profile_id}")

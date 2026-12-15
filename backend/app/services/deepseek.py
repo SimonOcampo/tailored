@@ -208,7 +208,9 @@ class DeepSeekService:
             else:
                 raise DeepSeekError(f"[{task}] Unsupported tool")
         prompt = system + "\n\nOUTPUT FORMAT: Reply with ONLY one JSON object matching this JSON Schema. No commentary or markdown fences.\n" + json.dumps(strict_schema(schema_model))
-        messages = [{"role": "user", "content": user_content}]
+        original_messages = [{"role": "user", "content": user_content}]
+        messages = original_messages
+        effort = "high" if task in {"tailor", "intake"} else "low"
         total_input = total_output = total_cache = total_searches = attempted_searches = fetch_uses = 0
         invalid_outputs = 0
         # A single global cap includes tool turns AND the one JSON correction.
@@ -219,10 +221,7 @@ class DeepSeekService:
                     tool["max_uses"] = max(0, search_budget - attempted_searches)
             kwargs = {"model": MODEL_ID, "max_tokens": max_tokens,
                       "thinking": {"type": "enabled"}, "system": prompt, "messages": messages,
-                      # max_tokens includes thinking. Reserve high effort for
-                      # substantive authoring; extraction/research/short drafts
-                      # otherwise risk spending their whole limit on reasoning.
-                      "output_config": {"effort": "high" if task in {"tailor", "intake"} else "low"}}
+                      "output_config": {"effort": effort}}
             if active_tools:
                 kwargs["tools"] = active_tools
             message = self._stream_once(client, kwargs, task)
@@ -242,6 +241,17 @@ class DeepSeekService:
             if message.stop_reason == "refusal":
                 raise DeepSeekError(f"[{task}] DeepSeek refused this request")
             if message.stop_reason == "max_tokens":
+                if task == "tailor":
+                    # Thinking shares the output budget. Restart once without
+                    # partial JSON or correction history, keeping usage totals.
+                    if effort == "high":
+                        effort = "low"
+                        messages = original_messages
+                        continue
+                    raise DeepSeekError(
+                        "[tailor] DeepSeek reached its token limit again after an automatic retry. "
+                        "Try shortening the posting or requesting a more concise resume."
+                    )
                 raise DeepSeekError(f"[{task}] DeepSeek output reached its token limit; shorten the input or output")
             blocks = [block for block in message.content if block.type == "tool_use"]
             if message.stop_reason == "tool_use" and blocks:

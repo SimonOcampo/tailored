@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { LibraryScreen } from "./Library";
 import { NavLink, Route, Routes } from "react-router-dom";
 import DashboardScreen from "./screens/DashboardScreen";
 import GettingStartedScreen from "./screens/GettingStartedScreen";
@@ -39,6 +40,7 @@ export default function App() {
           <NavLink to="/add" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
             Add Jobs
           </NavLink>
+          <NavLink to="/library" className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>Resume Library</NavLink>
           <NavLink to="/templates" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
             Templates
           </NavLink>
@@ -66,6 +68,7 @@ export default function App() {
           <Route path="/" element={<DashboardScreen />} />
           <Route path="/getting-started" element={<GettingStartedScreen />} />
           <Route path="/add" element={<AddJobsScreen />} />
+          <Route path="/library" element={<LibraryScreen />} />
           <Route path="/templates" element={<TemplatesScreen />} />
           <Route path="/profiles" element={<ProfileScreen />} />
           <Route path="/applications/:id" element={<ApplicationScreen />} />

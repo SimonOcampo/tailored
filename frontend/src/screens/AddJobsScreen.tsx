@@ -27,7 +27,7 @@ export default function AddJobsScreen() {
   const [inputMode, setInputMode] = useState<"urls" | "description">("urls");
   const [description, setDescription] = useState("");
   const [postingUrl, setPostingUrl] = useState("");
-  const [generate, setGenerate] = useState(true);
+  const [duplicates, setDuplicates] = useState<{id:number; url:string}[]>([]);
   const [overrides, setOverrides] = useState<Record<number, RowOverride>>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -93,7 +93,13 @@ export default function AddJobsScreen() {
       template: overrides[i]?.template ?? defaultTemplate,
     }));
     try {
-      const created = await createApplications(profileId, jobs, defaultDepth, defaultTemplate, generate);
+      const created = await createApplications(profileId, jobs, defaultDepth, defaultTemplate, false);
+      const prior = created.filter(job => job.duplicate);
+      if (prior.length) {
+        setDuplicates(prior);
+        setSubmitting(false);
+        return;
+      }
       navigate(created.length === 1 ? `/applications/${created[0].id}` : "/");
     } catch (err) {
       setError(String(err));
@@ -104,6 +110,11 @@ export default function AddJobsScreen() {
   return (
     <div>
       <h1>Add Jobs</h1>
+      {duplicates.length > 0 && <section className="card" role="status">
+        <h2>Already tracked</h2>
+        {duplicates.map((job, i) => <p key={i}><Link to={"/applications/"+job.id}>Open saved job</Link> · {job.url}</p>)}
+        <Link to="/">See matches for all saved jobs</Link>
+      </section>}
       {error && <div className="alert alert-error">{error}</div>}
 
       <div className="card">
@@ -189,12 +200,11 @@ export default function AddJobsScreen() {
         {!apiKeySet && !fakeMode ? (
           <div className="alert alert-error">
             No API key set — add DEEPSEEK_API_KEY to .env and restart, or{" "}
-            <Link to="/getting-started">use MCP mode</Link>. Submitting now will fail at
-            generation.
+            <Link to="/getting-started">use MCP mode</Link>. Local matching and resume reuse are free.
           </div>
         ) : (
           <p className="muted">
-            Generated with your DeepSeek API key (estimated usage is tracked per application). Prefer
+            Local matching is free. Generated with your DeepSeek API key only when you opt in. Prefer
             your own Claude agent? <Link to="/getting-started">See MCP mode →</Link>
           </p>
         )}
@@ -236,14 +246,6 @@ export default function AddJobsScreen() {
               </select>
             </div>
           ))}
-          <label className="field-label" style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
-            <input
-              type="checkbox"
-              checked={!generate}
-              onChange={(e) => setGenerate(!e.target.checked)}
-            />
-            Save without generating (no AI cost)
-          </label>
           <button
             className="btn btn-primary"
             onClick={handleSubmit}
@@ -252,10 +254,8 @@ export default function AddJobsScreen() {
             {noPeople
               ? "Add a person first"
               : submitting
-                ? "Queueing..."
-                : generate
-                  ? "Add and generate"
-                  : "Save for later"}
+                ? "Saving jobs..."
+                : "Match Jobs · Free"}
           </button>
         </div>
       )}

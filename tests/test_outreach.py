@@ -145,7 +145,8 @@ def test_discovered_names_without_channels_get_separate_evidence_retrieval(sourc
         ResumeDoc(contact=Contact(name="Alex"), headline="", summary=""), client, charged.append)
     assert result.status == "ready"
     assert [c["task"] for c in calls] == ["contact_research", "contact_evidence", "outreach_drafts"]
-    assert [t["name"] for t in calls[1]["tools"]] == ["web_fetch"]
+    assert [t["name"] for t in calls[1]["tools"]] == ["web_search", "web_fetch"]
+    assert sum(call["tools"][0]["max_uses"] for call in calls[:2]) == 5
     assert len(charged) == 3
 
 
@@ -193,3 +194,43 @@ def test_evidence_fetch_pins_public_ip_and_rechecks_redirects(monkeypatch):
         with pytest.raises(ValueError, match="allowed company domains"):
             public_sources.public_page("https://public.example/team", allowed_domains=["public.example"])
         assert len(route.calls) == 3  # company restrictions also apply after redirects
+
+
+def test_conference_email_and_separate_employment_after_three_rejected_leads(monkeypatch):
+    quote = "Casey Smith, Acme, speaker. Contact casey@acme.example"
+    url = "https://conference.example/speakers/casey"
+    monkeypatch.setattr(outreach, "public_page", lambda u: quote if u == url else SOURCE)
+    candidate = lead(email_source_url=url, email_evidence_quote=quote)
+    contacts = outreach.verify_contacts([lead(role="Wrong")] * 3 + [candidate], POSTING)
+    assert len(contacts) == 1
+    assert contacts[0].email == candidate.email
+    assert contacts[0].email_source_url == url
+
+
+def test_linkedin_only_still_looks_for_email(source, monkeypatch):
+    provider = DeepSeekService()
+    def structured(**kwargs):
+        if kwargs["task"] == "contact_research":
+            return ContactResearch(contacts=[lead(email=None)]), UsageInfo()
+        if kwargs["task"] == "contact_evidence":
+            return ContactResearch(contacts=[lead()]), UsageInfo()
+        return OutreachDrafts(drafts=[draft()]), UsageInfo()
+    monkeypatch.setattr(provider, "structured", structured)
+    resume = ResumeDoc(contact=Contact(name="Alex"), headline="", summary="")
+    result = outreach.build_outreach(POSTING, MasterProfile(), resume, provider, lambda _: None)
+    assert result.contacts[0].email == lead().email
+
+
+def test_draft_failure_preserves_published_email(source, monkeypatch):
+    from backend.app.services.deepseek import DeepSeekError
+    provider = DeepSeekService()
+    def structured(**kwargs):
+        if kwargs["task"] == "contact_research":
+            return ContactResearch(contacts=[lead()]), UsageInfo()
+        raise DeepSeekError("draft service unavailable")
+    monkeypatch.setattr(provider, "structured", structured)
+    resume = ResumeDoc(contact=Contact(name="Alex"), headline="", summary="")
+    result = outreach.build_outreach(POSTING, MasterProfile(), resume, provider, lambda _: None)
+    assert result.contacts[0].email == lead().email
+    assert not result.contacts[0].email_body
+    assert "Drafting failed" in result.notes

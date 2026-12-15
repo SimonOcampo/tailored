@@ -13,7 +13,16 @@ import httpx
 
 
 def public_page(url: str, allowed_domains: list[str] | None = None) -> str:
-    with httpx.Client(timeout=10, trust_env=False, follow_redirects=False) as client:
+    response = public_response(url, allowed_domains=allowed_domains)
+    if not any(kind in response.headers.get("content-type", "") for kind in ("text/html", "text/plain")):
+        raise ValueError("Evidence page must contain text")
+    return response.text
+
+
+def public_response(url: str, *, allowed_domains: list[str] | None = None,
+                    timeout: float = 10, headers=None, redirects=True) -> httpx.Response:
+    """Pin each request to a public IP. Browser redirects must be routed individually."""
+    with httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False, headers=headers) as client:
         for _ in range(4):
             parts = urlsplit(url)
             host = parts.hostname
@@ -34,11 +43,11 @@ def public_page(url: str, allowed_domains: list[str] | None = None) -> str:
             with client.stream("GET", target, headers={"Host": host, "User-Agent": "Tailored/1.0"},
                                extensions={"sni_hostname": host}) as response:
                 if response.status_code in (301, 302, 303, 307, 308):
+                    if not redirects:
+                        return httpx.Response(response.status_code, headers={"location": response.headers["location"]})
                     url = urljoin(url, response.headers["location"])
                     continue
                 response.raise_for_status()
-                if not any(kind in response.headers.get("content-type", "") for kind in ("text/html", "text/plain")):
-                    raise ValueError("Evidence page must contain text")
                 chunks = []
                 size = 0
                 for chunk in response.iter_bytes(chunk_size=65536):
@@ -46,5 +55,6 @@ def public_page(url: str, allowed_domains: list[str] | None = None) -> str:
                     if size > 2_000_000:
                         raise ValueError("Evidence page exceeds size limit")
                     chunks.append(chunk)
-                return b"".join(chunks).decode(response.encoding or "utf-8", errors="replace")
+                return httpx.Response(response.status_code, content=b"".join(chunks),
+                    headers={"content-type": response.headers.get("content-type", "")}, request=httpx.Request("GET", url))
         raise ValueError("Evidence page redirects too many times")

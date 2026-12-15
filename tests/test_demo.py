@@ -116,14 +116,6 @@ def test_demo_survives_render_pdf_failure(tmp_path, monkeypatch):
         export_dir = Path(settings.data_dir) / "exports" / str(apps[0]["id"])
 
         resume_pdf = (export_dir / "resume.pdf").read_bytes()
-        cover_pdf = (export_dir / "cover_letter.pdf").read_bytes()
-        assert resume_pdf.startswith(b"%PDF-1.4")
-        assert cover_pdf.startswith(b"%PDF-1.4")
         assert resume_pdf == demo.PDF_PLACEHOLDER
-        assert cover_pdf == demo.PDF_PLACEHOLDER
-
-        resume_html = (export_dir / "resume.html").read_text(encoding="utf-8")
-        resume_txt = (export_dir / "resume.txt").read_text(encoding="utf-8")
-        assert "<html" in resume_html.lower()
-        assert not resume_html.startswith("%PDF")
-        assert resume_txt.strip() != ""
+        assert (export_dir / "cover_letter.txt").read_text(encoding="utf-8").strip()
+        assert {p.name for p in export_dir.iterdir()} == {"resume.pdf", "cover_letter.txt"}

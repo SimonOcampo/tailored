@@ -135,7 +135,7 @@ def test_resume_after_paste_and_regenerate_clear_the_registry(
 
 def _parked(engine, profile_id) -> int:
     created = mcp_ops.create_application(
-        engine, profile_id, "https://jobs.example.com/x", "A posting.", "slate")
+        engine, profile_id, "https://jobs.example.com/x", "Senior Backend Engineer at Northwind Labs. Requirements: Python and PostgreSQL.", "slate")
     return created["application_id"]
 
 
@@ -154,7 +154,7 @@ def test_save_parsed_posting_and_save_research_refresh_updated_at(engine):
 
     _age(engine, app_id, 30)
     old = _updated_at(engine, app_id)
-    mcp_ops.save_parsed_posting(engine, app_id, _fixture("parse_posting"))
+    mcp_ops.save_parsed_posting(engine, app_id, json.loads((Path(__file__).parent / "golden" / "parsed_short.json").read_text()))
     assert _updated_at(engine, app_id) > old + timedelta(minutes=29)
 
     _age(engine, app_id, 30)
@@ -167,7 +167,7 @@ def test_a_row_an_agent_just_wrote_to_blocks_removal(client, engine):
     ada = _person(engine)
     app_id = _parked(engine, ada)
     _age(engine, app_id, 60)  # parked an hour ago...
-    mcp_ops.save_parsed_posting(engine, app_id, _fixture("parse_posting"))  # ...written now
+    mcp_ops.save_parsed_posting(engine, app_id, json.loads((Path(__file__).parent / "golden" / "parsed_short.json").read_text()))  # ...written now
 
     resp = _remove(client, ada)
     assert resp.status_code == 409, resp.text

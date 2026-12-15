@@ -51,6 +51,8 @@ def test_pasted_description_to_bank_based_resume_and_evidenced_drafts(
                 evidence_quote=QUOTE.replace("Acme", "Northwind Labs"),
                 email=None, email_source_url=None, email_evidence_quote=None)
             return ContactResearch(contacts=[candidate]), UsageInfo(cost_usd=0.1)
+        if kwargs["task"] == "contact_evidence":
+            return ContactResearch(), UsageInfo()
         return OutreachDrafts(drafts=[draft()]), UsageInfo(cost_usd=0.05)
     monkeypatch.setattr(provider, "structured", structured)
     monkeypatch.setattr(outreach, "public_page", lambda url: SOURCE.replace("Acme", "Northwind Labs"))
@@ -60,12 +62,18 @@ def test_pasted_description_to_bank_based_resume_and_evidenced_drafts(
     pipeline.process_application(setup_flow, engine=engine, deepseek=deepseek_fake)
     detail = client.get(f"/api/applications/{setup_flow}").json()
     assert detail["status"] == "ready", detail["error_message"]
-    assert detail["raw_text_present"]
+    assert detail["raw_text_present"] and detail["posting_text"]
+    assert detail["match_report"]
+    from backend.app.models import Application, ApplicationVersion
+    from sqlmodel import Session, select
+    with Session(engine) as session:
+        snapshot = session.exec(select(ApplicationVersion).where(ApplicationVersion.application_id == setup_flow)).one()
+        assert snapshot.match_json == session.get(Application, setup_flow).match_json
     assert detail["resume"]["contact"]["name"] == "Jordan Rivera"
     assert detail["outreach"]["status"] == "ready", detail["outreach"]
     assert detail["outreach"]["contacts"][0]["linkedin_url"]
     assert detail["cost_usd"] == pytest.approx(0.15)
-    assert client.get(f"/api/applications/{setup_flow}/exports/resume.docx").content.startswith(b"PK")
+    assert client.get(f"/api/applications/{setup_flow}/exports/resume.pdf").content.startswith(b"%PDF")
 
 
 def test_contact_outage_keeps_successful_resume_and_paid_usage(

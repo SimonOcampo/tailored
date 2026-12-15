@@ -1,4 +1,4 @@
-"""Rendering: ResumeDoc -> standalone HTML (Jinja) -> PDF (Playwright) + ATS text.
+"""Rendering: ResumeDoc -> standalone HTML (Jinja) -> PDF (Playwright), plus plain-text cover letters.
 
 Templates live in backend/templates/: a shared structural base.css plus one
 directory per template (template.html + style.css). CSS is inlined into a
@@ -10,6 +10,8 @@ import base64
 import functools
 import html
 import json
+import re
+import unicodedata
 from io import BytesIO
 from dataclasses import dataclass
 from pathlib import Path
@@ -218,8 +220,10 @@ def render_resume_html(
         style_css = f"{style_css}\n\n{_edit_css()}"
     tpl = _env.get_template("headless_resume.html")
     order = {kind: index for index, kind in enumerate(
-        ("education", "certifications", "experience", "projects", "skills", "extras")
+        ("education", "certifications", "skills", "experience", "projects", "extras")
     )}
+    # Stable sort preserves the selected evidence order and original editor paths.
+    order["projects"] = order["experience"]
     section_order = sorted(range(len(resume.sections)), key=lambda i: order[resume.sections[i].type])
     return tpl.render(
         resume=resume,
@@ -473,16 +477,20 @@ def _json_ld_payload(resume: ResumeDoc) -> str:
 
 def render_pdf(html: str, out_path: Path, page_size: str = "Letter") -> None:
     """Print HTML to PDF via headless Chromium (Playwright sync API)."""
-    from playwright.sync_api import sync_playwright  # lazy: fast tests never need it
-
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(_render_pdf_bytes(html, page_size))
+
+
+def _render_pdf_bytes(html: str, page_size: str) -> bytes:
+    from playwright.sync_api import sync_playwright  # lazy: fast tests never need it
+
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         try:
             page = browser.new_page()
             page.set_content(html, wait_until="load")
-            out_path.write_bytes(_print_pdf(page, page_size))
+            return _print_pdf(page, page_size)
         finally:
             browser.close()
 
@@ -492,8 +500,114 @@ def _print_pdf(page, page_size: str) -> bytes:
                     margin={side: "0.5in" for side in ("top", "right", "bottom", "left")})
 
 
-def _page_fit_candidates(resume: ResumeDoc):
+def cited_bullets(resume: ResumeDoc, notes: str) -> tuple[str, ...]:
+    """Resolve the writer's Evidence line against actual bullets before fitting."""
+    bullets = [bullet for section in resume.sections
+               if section.type in {"experience", "projects"}
+               for item in section.items for bullet in item.bullets]
+    protected = {}
+    for line in re.findall(r"(?im)^[ \t]*(?:[-*] )?(?:\*\*)?Evidence:(.*)$", notes):
+        for excerpt in re.findall(r'"([^"]+)"', line):
+            matches = [bullet for bullet in bullets if excerpt in bullet]
+            if len(matches) != 1:
+                raise ValueError(f'Quote a unique, exact work or project bullet excerpt instead of "{excerpt}".')
+            protected[matches[0]] = None
+    return tuple(protected)
+
+
+@dataclass(frozen=True)
+class EvidencePlacement:
+    early: tuple[str, ...] = ()
+    late: tuple[str, ...] = ()
+    unmeasurable: tuple[str, ...] = ()
+
+    def add_to_notes(self, notes: str) -> str:
+        messages = []
+        if self.late:
+            messages.append("Priority evidence below the top half of page one: " + " / ".join(self.late))
+        if self.unmeasurable:
+            messages.append("PDF placement could not be verified for: " + " / ".join(self.unmeasurable))
+        return "\n\n".join([notes.rstrip(), *messages]) if messages else notes
+
+
+def _measure_evidence(pdf: bytes, evidence: tuple[str, ...]) -> EvidencePlacement:
+    """Locate complete cited bullets in the Chromium PDF's text coordinates."""
+    from pypdf import PdfReader
+    from pypdf.errors import PyPdfError
+
+    def normalized(value: str) -> str:
+        return " ".join(unicodedata.normalize("NFKC", value).split())
+
+    chunks = []
+    try:
+        reader = PdfReader(BytesIO(pdf))
+        first = reader.pages[0]
+        midpoint = (float(first.mediabox.top) + float(first.mediabox.bottom)) / 2
+
+        def collect(text, cm, tm, font, size):
+            text = normalized(text)
+            if not text:
+                return
+            baseline = cm[1] * tm[4] + cm[3] * tm[5] + cm[5]
+            vertical_scale = abs(cm[1] * tm[2] + cm[3] * tm[3])
+            # Allow for descenders below the text baseline.
+            bottom = baseline - size * vertical_scale / 4 if font and vertical_scale else None
+            chunks.append((text, bottom))
+
+        first.extract_text(visitor_text=collect)
+        later_pages = [normalized(page.extract_text()) for page in reader.pages[1:]]
+    except (PyPdfError, OSError, ValueError, IndexError, KeyError, TypeError):
+        return EvidencePlacement(unmeasurable=evidence)
+
+    first_page = " ".join(text for text, _ in chunks)
+    pages = " ".join([first_page, *later_pages])
+    spans = []
+    offset = 0
+    for text, bottom in chunks:
+        spans.append((offset, offset + len(text), bottom))
+        offset += len(text) + 1
+
+    early, late, unmeasurable = [], [], []
+    for bullet in evidence:
+        pattern = r"(?<!\w)" + re.escape(normalized(bullet)) + r"(?!\w)"
+        matches = list(re.finditer(pattern, pages))
+        if len(matches) != 1:
+            unmeasurable.append(bullet)
+            continue
+        match = matches[0]
+        if match.end() > len(first_page):
+            late.append(bullet)
+            continue
+        bottoms = [bottom for start, end, bottom in spans
+                   if start < match.end() and end > match.start()]
+        if not bottoms or any(bottom is None for bottom in bottoms):
+            unmeasurable.append(bullet)
+        elif all(bottom >= midpoint for bottom in bottoms):
+            early.append(bullet)
+        else:
+            late.append(bullet)
+    return EvidencePlacement(tuple(early), tuple(late), tuple(unmeasurable))
+
+
+def _page_fit_candidates(resume: ResumeDoc, protected: set[str]):
     """Remove optional/lower-priority selections, never rewrite source facts."""
+    def trim_items(section, minimum):
+        for index in reversed(range(len(section.items))):
+            if len(section.items) <= minimum:
+                break
+            if protected.isdisjoint(section.items[index].bullets):
+                section.items.pop(index)
+                yield
+
+    def trim_bullets(section, minimum):
+        for item in reversed(section.items):
+            for index in reversed(range(len(item.bullets))):
+                if len(item.bullets) <= minimum:
+                    break
+                if item.bullets[index] not in protected:
+                    item.bullets.pop(index)
+                    yield
+
     for section in list(resume.sections):
         if section.type in {"skills", "extras"}:
             resume.sections.remove(section)
@@ -501,39 +615,25 @@ def _page_fit_candidates(resume: ResumeDoc):
     projects = [s for s in resume.sections if s.type == "projects"]
     work = [s for s in resume.sections if s.type == "experience"]
     for section in projects:
-        while len(section.items) > 2:
-            section.items.pop()
-            yield
+        yield from trim_items(section, 2)
     for section in projects + work:
-        for item in reversed(section.items):
-            while len(item.bullets) > 2:
-                item.bullets.pop()
-                yield
+        yield from trim_bullets(section, 2)
     for section in work:
-        while len(section.items) > 2:
-            section.items.pop()  # Oldest role after the chronology pass.
-            yield
+        yield from trim_items(section, 2)
     for section in projects:
-        while len(section.items) > 1:
-            section.items.pop()
-            yield
+        yield from trim_items(section, 1)
     for section in projects + work:
-        for item in reversed(section.items):
-            while len(item.bullets) > 1:
-                item.bullets.pop()
-                yield
+        yield from trim_bullets(section, 1)
     for section in work:
-        while len(section.items) > 1:
-            section.items.pop()
-            yield
+        yield from trim_items(section, 1)
     for section in projects:
-        if work and section.items:
+        if work and section.items and all(protected.isdisjoint(item.bullets) for item in section.items):
             resume.sections.remove(section)
             yield
 
 
 def prepare_resume(resume: ResumeDoc, template: str, page_size: str = "Letter",
-                   *, one_page: bool = False) -> ResumeDoc:
+                   *, one_page: bool = False, tailoring_notes: str = "") -> ResumeDoc:
     """Return the actual document to save/preview/export, measured before save.
 
     Optional skills give way to work and projects. Model ordering determines
@@ -541,8 +641,28 @@ def prepare_resume(resume: ResumeDoc, template: str, page_size: str = "Letter",
     if even minimal evidence cannot fit, rather than clipping text or shrinking
     body type. The bank and supplied ResumeDoc are never mutated.
     """
+    return prepare_tailored_resume(
+        resume, template, page_size, one_page=one_page, tailoring_notes=tailoring_notes,
+    ).resume
+
+
+@dataclass(frozen=True)
+class PreparedResume:
+    resume: ResumeDoc
+    pdf: bytes | None = None
+    placement: EvidencePlacement | None = None
+
+
+def prepare_tailored_resume(resume: ResumeDoc, template: str, page_size: str = "Letter",
+                            *, one_page: bool = False, tailoring_notes: str = "") -> PreparedResume:
+    """Keep the measured PDF with the fitted document so exports use those bytes."""
+    evidence = cited_bullets(resume, tailoring_notes)
+    if not one_page and not evidence:
+        return PreparedResume(resume)
     if not one_page:
-        return resume
+        pdf = _render_pdf_bytes(render_resume_html(resume, template), page_size)
+        return PreparedResume(resume, pdf, _measure_evidence(pdf, evidence))
+
     from playwright.sync_api import sync_playwright
     from pypdf import PdfReader
 
@@ -551,17 +671,22 @@ def prepare_resume(resume: ResumeDoc, template: str, page_size: str = "Letter",
         browser = p.chromium.launch(headless=True)
         try:
             page = browser.new_page()
-            def fits():
+            def print_resume():
                 page.set_content(render_resume_html(fitted, template), wait_until="load")
-                return len(PdfReader(BytesIO(_print_pdf(page, page_size))).pages) == 1
-            if fits():
-                return fitted
-            for _ in _page_fit_candidates(fitted):
-                if fits():
-                    return fitted
+                return _print_pdf(page, page_size)
+
+            pdf = print_resume()
+            if len(PdfReader(BytesIO(pdf)).pages) != 1:
+                for _ in _page_fit_candidates(fitted, set(evidence)):
+                    pdf = print_resume()
+                    if len(PdfReader(BytesIO(pdf)).pages) == 1:
+                        break
+                else:
+                    raise ValueError("The resume cannot fit one page at the template's body size. Shorten the longest entries before saving.")
         finally:
             browser.close()
-    raise ValueError("The resume cannot fit one page at the template's body size. Shorten the longest entries before saving.")
+    placement = _measure_evidence(pdf, evidence) if evidence else None
+    return PreparedResume(fitted, pdf, placement)
 
 
 def resume_page_count(export_dir: str | Path | None) -> int | None:
@@ -577,6 +702,34 @@ def resume_page_count(export_dir: str | Path | None) -> int | None:
         return None
 
 
+EXPORT_FILES = ("resume.pdf", "cover_letter.txt")
+
+
+def exported_files(directory):
+    """Ignore obsolete formats that may remain from earlier generations."""
+    return [name for name in EXPORT_FILES if (Path(directory) / name).is_file()]
+
+
+def plain_cover(text: str) -> str:
+    """Keep plain input verbatim and flatten Markdown from earlier writers."""
+    from xml.etree import ElementTree
+
+    if not re.search(r"(?m)^ {0,3}(?:#{1,6} |[-*+] |> |\d+\. )|[*_`]|\]\(", text):
+        return text
+    body = markdown_lib.markdown(html.escape(text, quote=False), output_format="xhtml")
+    try:
+        root = ElementTree.fromstring(f"<body>{body}</body>")
+    except ElementTree.ParseError:
+        return text
+    for link in root.iter("a"):
+        url = link.get("href", "")
+        if url and url != "".join(link.itertext()):
+            link.tail = f" ({url})" + (link.tail or "")
+    for br in root.iter("br"):
+        br.tail = "\n"
+    return "\n\n".join("".join(block.itertext()).strip() for block in root)
+
+
 def export_application(
     application_id: int,
     resume: ResumeDoc,
@@ -585,26 +738,24 @@ def export_application(
     template: str,
     data_dir: Path,
     page_size: str = "Letter",
+    *,
+    resume_pdf: bytes | None = None,
 ) -> Path:
-    """Write the six export files for an application; return the export dir.
-
-    Files under <data_dir>/exports/<application_id>/:
-      resume.pdf, resume.docx, resume.html, resume.txt (ATS), cover_letter.pdf,
-      cover_letter.txt (the raw markdown).
-    """
+    """Export the resume PDF and, when present, a UTF-8 plain-text letter."""
     export_dir = Path(data_dir) / "exports" / str(application_id)
     export_dir.mkdir(parents=True, exist_ok=True)
-
-    resume_html = render_resume_html(resume, template)
-    cover_html = render_cover_letter_html(cover_md, contact, template)
-    ats_text = render_ats_text(resume)
-    from .headless_docx import render_resume_docx
-
-    render_resume_docx(resume, export_dir / "resume.docx")
-
-    (export_dir / "resume.html").write_text(resume_html, encoding="utf-8")
-    (export_dir / "resume.txt").write_text(ats_text, encoding="utf-8")
-    (export_dir / "cover_letter.txt").write_text(cover_md, encoding="utf-8")
-    render_pdf(resume_html, export_dir / "resume.pdf", page_size=page_size)
-    render_pdf(cover_html, export_dir / "cover_letter.pdf", page_size=page_size)
+    path = export_dir / "resume.pdf"
+    if resume_pdf is None:
+        render_pdf(render_resume_html(resume, template), path, page_size=page_size)
+    else:
+        path.write_bytes(resume_pdf)
+    export_cover(export_dir, cover_md)
     return export_dir
+
+
+def export_cover(export_dir: Path, cover_md: str) -> None:
+    path = export_dir / "cover_letter.txt"
+    if cover_md.strip():
+        path.write_text(plain_cover(cover_md), encoding="utf-8")
+    else:
+        path.unlink(missing_ok=True)

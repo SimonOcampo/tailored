@@ -6,9 +6,9 @@ import {
   exportUrl,
   fetchEditPreview,
   generateApplication,
+  pasteJobText,
   getApplication,
   listTemplates,
-  pasteJobText,
   patchApplication,
   previewUrl,
   regenerate,
@@ -18,7 +18,11 @@ import {
 } from "../api";
 import { harvestResume, removalTarget } from "../inlineEdit";
 import { usePerson } from "../person";
+import { GuideReview, LocalMatches } from "../Library";
+import { request, jsonInit } from "../api";
+import ResumeMatch from "../ResumeMatch";
 import OutreachPanel from "../OutreachPanel";
+import EmailPanel from "../EmailPanel";
 import { STATUS_LABELS, TERMINAL_STATUSES } from "../statuses";
 import type {
   ApplicationDetail,
@@ -33,10 +37,6 @@ import type {
 
 const EXPORT_KINDS: ExportKind[] = [
   "resume.pdf",
-  "resume.docx",
-  "resume.html",
-  "resume.txt",
-  "cover_letter.pdf",
   "cover_letter.txt",
 ];
 
@@ -49,7 +49,7 @@ const STAGES: Stage[] = [
   "interview", "offer", "rejected", "withdrawn",
 ];
 
-type Tab = "resume" | "cover" | "research" | "outreach" | "exports";
+type Tab = "match" | "resume" | "cover" | "research" | "outreach" | "exports";
 
 function StyleReport({
   violations,
@@ -296,7 +296,7 @@ export default function ApplicationScreen() {
         const d = await getApplication(appId);
         if (stopped) return;
         setDetail(d);
-        if (!TERMINAL_STATUSES.includes(d.status)) {
+        if (d.recommendation?.matching || !TERMINAL_STATUSES.includes(d.status)) {
           timer = window.setTimeout(tick, 2000);
         } else {
           setIframeKey((k) => k + 1); // reload preview once the pipeline settles
@@ -617,7 +617,11 @@ export default function ApplicationScreen() {
     setBusy(true);
     setError(null);
     try {
-      await pasteJobText(appId, pasteText);
+      if (detail?.resume) {
+        await pasteJobText(appId, pasteText);
+      } else {
+        await request("/applications/"+appId+"/recommendations", jsonInit("POST",{text:pasteText}));
+      }
       setPasteText("");
       setPollNonce((n) => n + 1);
     } catch (err) {
@@ -731,7 +735,7 @@ export default function ApplicationScreen() {
         <div className="alert alert-error">
           <strong>Generation failed:</strong> {detail.error_message ?? "Unknown error"}
           <div className="muted" style={{ marginTop: "0.25rem" }}>
-            Fix the issue (API key, network) and click Retry to try again.
+            Retry runs the full generation process again.
           </div>
           <div className="row" style={{ marginTop: "0.5rem" }}>
             <button className="btn btn-primary" onClick={handleRetry} disabled={busy}>
@@ -741,22 +745,36 @@ export default function ApplicationScreen() {
         </div>
       )}
 
+      {detail.status === "ready" && <>
+        {detail.guide && <GuideReview guide={detail.guide}/>}
+        <button className="btn btn-small" disabled={busy} onClick={async()=>{
+          setBusy(true);
+          try { await request("/applications/"+appId+"/guide",{method:"POST"}); reload(); }
+          catch(e){setError(String(e));} finally {setBusy(false);}
+        }}>Check resume against guide · Free</button>
+        {!detail.cover_letter_md && <div className="card">
+          {detail.error_message && <p role="alert">{detail.error_message}</p>}
+          <button className="btn" disabled={busy || hasUnsavedEdits} onClick={async()=>{
+            setBusy(true);
+            try { await request("/applications/"+appId+"/cover",{method:"POST"}); reload(); }
+            catch(e){setError(String(e));} finally {setBusy(false);}
+          }}>Generate cover letter · Paid</button>
+          {detail.library_id && <button className="btn" disabled={busy || hasUnsavedEdits} onClick={handleGenerate}>Generate new resume · Paid</button>}
+        </div>}
+      </>}
       {detail.status === "not_started" ? (
-        <div className="card">
-          <h2>Generate this application</h2>
-          <p className="muted">
-            This job hasn't been generated yet. Click Generate to run the tailoring pipeline.
-          </p>
-          <button className="btn btn-primary" onClick={handleGenerate} disabled={busy}>
-            {busy ? "Starting..." : "Generate"}
-          </button>
-        </div>
+        detail.recommendation?.matching ? <p role="status">Matching your posting for free…</p> : <>
+          <LocalMatches key={appId} id={appId} reload={reload}/>
+          {!detail.recommendation?.needs_paste && <button className="btn" onClick={handleGenerate} disabled={busy}>
+            {busy ? "Starting..." : "Generate new resume · Paid"}
+          </button>}
+        </>
       ) : detail.status === "needs_paste" ? (
         <div className="card">
           <h2>Paste the job posting</h2>
+          {detail.error_message && <p role="alert">{detail.error_message}</p>}
           <p className="muted">
-            The posting URL could not be fetched automatically (login wall, bot protection, or a
-            JavaScript-only page). Paste the full posting text below and the pipeline will resume.
+            Include the employer, exact job title, responsibilities and qualifications to resume generation.
           </p>
           <textarea
             className="textarea"
@@ -766,7 +784,7 @@ export default function ApplicationScreen() {
             onChange={(e) => setPasteText(e.target.value)}
           />
           <button className="btn btn-primary" onClick={handlePaste} disabled={busy}>
-            {busy ? "Submitting..." : "Submit pasted text"}
+            {busy ? "Submitting..." : detail.resume ? "Resume paid generation" : "Compare for free"}
           </button>
         </div>
       ) : (
@@ -778,6 +796,8 @@ export default function ApplicationScreen() {
             >
               Resume
             </button>
+            {detail.match_report && <button className={tab === "match" ? "tab active" : "tab"}
+              onClick={() => setTab("match")}>Resume Match</button>}
             <button
               className={tab === "cover" ? "tab active" : "tab"}
               onClick={() => setTab("cover")}
@@ -857,7 +877,7 @@ export default function ApplicationScreen() {
             )}
 
             <div className="card" style={{ marginTop: "1.25rem" }}>
-              <div className="card-title">Regenerate with feedback</div>
+              <div className="card-title">Regenerate resume with feedback · Paid</div>
               <textarea
                 className="textarea"
                 placeholder="e.g. Emphasize the data pipeline work more; shorter summary."
@@ -867,7 +887,7 @@ export default function ApplicationScreen() {
               <button
                 className="btn btn-primary"
                 onClick={handleRegenerate}
-                disabled={busy || working || dirty}
+                disabled={busy || working || hasUnsavedEdits}
                 title={dirty ? "Save or revert your edits first" : undefined}
               >
                 {busy ? "Submitting..." : "Regenerate"}
@@ -923,6 +943,9 @@ export default function ApplicationScreen() {
             </div>
           )}
 
+          {tab === "match" && (detail.match_report
+            ? <ResumeMatch rows={detail.match_report} local={!!detail.library_id} />
+            : <p>The document changed. The previous comparison no longer applies.</p>)}
           {tab === "research" && (
             <div>
               {detail.tailoring_notes && (
@@ -934,22 +957,22 @@ export default function ApplicationScreen() {
               {detail.parsed && (
                 <div className="card">
                   <div className="card-title">Parsed posting</div>
-                  <h3>Must-haves</h3>
-                  <div>
-                    {detail.parsed.must_haves.map((m, i) => (
-                      <span className="chip" key={i}>
-                        {m}
-                      </span>
-                    ))}
-                  </div>
-                  <h3>Nice-to-haves</h3>
-                  <div>
-                    {detail.parsed.nice_to_haves.map((m, i) => (
-                      <span className="chip" key={i}>
-                        {m}
-                      </span>
-                    ))}
-                  </div>
+                  <h3>{detail.parsed.title} at {detail.parsed.company}</h3>
+                  <p>{[detail.parsed.seniority, detail.parsed.location, detail.parsed.work_arrangement].filter(Boolean).join(" \u00b7 ")}</p>
+                  {([
+                    ["Must-haves", detail.parsed.must_haves],
+                    ["Nice-to-haves", detail.parsed.nice_to_haves],
+                    ["Responsibilities", detail.parsed.responsibilities ?? []],
+                  ] as const).map(([label, items]) => <div key={label}>
+                    <h3>{label}</h3>
+                    {!items.length && <p className="muted">{detail.posting_text ? "None identified in the posting." : "No entries saved."}</p>}
+                    <ul>{items.map((item, i) => {
+                      const source = detail.parsed?.sources?.find(s => s.requirement === item);
+                      return <li key={i}>{item}{source && <details>
+                        <summary>Posting excerpt</summary><blockquote>{source.quote}</blockquote>
+                      </details>}</li>;
+                    })}</ul>
+                  </div>)}
                   <h3>Keywords</h3>
                   <div>
                     {detail.parsed.keywords.map((m, i) => (
@@ -961,6 +984,11 @@ export default function ApplicationScreen() {
                 </div>
               )}
 
+              {detail.posting_text && <details className="card">
+                <summary>Original posting</summary>
+                {/^https?:\/\//i.test(detail.url) && <a href={detail.url} target="_blank" rel="noreferrer">Open source posting</a>}
+                <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{detail.posting_text}</p>
+              </details>}
               {detail.research ? (
                 <div className="card">
                   <div className="card-title">Research findings</div>
@@ -1005,13 +1033,16 @@ export default function ApplicationScreen() {
             </div>
           )}
 
-          {tab === "outreach" && <OutreachPanel plan={detail.outreach} />}
+          {tab === "outreach" && <>
+            <EmailPanel id={detail.id} key={detail.id + "-" + detail.version}/>
+            {detail.outreach && <details><summary>Previous research and LinkedIn drafts</summary><OutreachPanel plan={detail.outreach}/></details>}
+          </>}
 
           {tab === "exports" && (
             <div className="card">
               <div className="card-title">Downloads</div>
               <ul>
-                {EXPORT_KINDS.map((kind) => (
+                {EXPORT_KINDS.filter(k=>detail.cover_letter_md || !k.startsWith("cover_letter")).map((kind) => (
                   <li key={kind}>
                     <a href={exportUrl(appId, kind)} download>
                       {kind}

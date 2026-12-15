@@ -16,8 +16,10 @@ it("shows evidenced email first and copies an unsent draft", async () => {
   render(<OutreachPanel plan={PLAN} />);
   expect(screen.getByText("casey@acme.example")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Employment source" })).toHaveAttribute("href", PLAN.contacts[0].source_url);
+  fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Your platform team" } });
+  fireEvent.change(screen.getByLabelText("Email draft for Casey Smith"), { target: { value: "Hi Casey!" } });
   fireEvent.click(screen.getByRole("button", { name: "Copy email draft for Casey Smith" }));
-  await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("To: casey@acme.example\nSubject:")));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("To: casey@acme.example\nSubject: Your platform team\n\nHi Casey!")));
   expect(screen.getByText(/No email, LinkedIn message, or connection request has been sent/)).toBeInTheDocument();
 });
 

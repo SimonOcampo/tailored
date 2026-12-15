@@ -54,3 +54,8 @@ body { font: 10.5pt/1.5 Arial, sans-serif; color: #000; background: #fff; }
 .section-education:has(+ .continued-education) .item:last-child { margin-bottom: 0; }
 .skill-group { margin-bottom: 0; break-inside: avoid; }
 a { color: inherit; text-decoration: none; }
+
+/* Keep the Headless type grid. Skills share one line with their label. */
+.section-education:has(+ .section-skills), .section-certifications:has(+ .section-skills) { margin-bottom: 4pt; }
+.section-skills { margin-bottom: 8pt; }
+.section-skills .skill-label { font-weight: 700; }

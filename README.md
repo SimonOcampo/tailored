@@ -20,13 +20,47 @@ retries once with the violations attached; an agent gets the list back and
 corrects it.
 - **Two ways to supply the intelligence, one contract.** Use the built-in DeepSeek API pipeline (paste a batch of job URLs and walk away), or connect your own agent over MCP — a from-scratch MCP server (14 tools) that lets Claude Code, Codex, or any MCP-capable client do the work on its own subscription, no API key, and read login-walled postings its browser can reach. The same truthfulness guard applies to both.
 - **Your codebase becomes resume evidence.** A portfolio-scan prompt plus an MCP write tool let an agent read the repos in your workspace and write evidence-backed, skill-tagged project entries straight into your profile (additive-only, validated, never destructive).
-- **Built to be handed to a non-engineer.** Double-click launcher (Windows `.bat` + Unix `.sh`) that self-installs on first run, a fully offline demo mode needing no API key, nine print-tuned templates exporting PDF / HTML / ATS plain text, dark mode, and a committed frontend build so cloning needs only Python.
+- **Built to be handed to a non-engineer.** Double-click launcher (Windows `.bat` + Unix `.sh`) that self-installs on first run, a fully offline demo mode needing no API key, PDF resumes and plain-text cover letters, dark mode, and a committed frontend build so cloning needs only Python.
 - **It tracks the job hunt, not just the generation.** Stages from Saved through Offer, a dated timeline for callbacks, interviews and notes, archive and permanent delete, and saved jobs you can park for free and generate later.
 - **Tested across the full flow.** Backend and frontend regression tests include real Chromium PDF rendering, template preservation, public-source checks, and mocked DeepSeek HTTP/SSE requests. Live paid-provider testing requires a configured key.
 
-Job URLs can be queued for immediate generation or parked as a saved job to
-generate later at no cost. For each job URL you choose to generate, it runs a
-four-stage pipeline:
+## Reusing a resume
+
+Open **Resume Library** for the selected person. Review the suggested role
+families and supporting postings, or pick a past application. Remove any
+employer-specific wording, preview the edits and approve a reusable version.
+An approved version is an independent copy. Replacing or retiring it leaves
+past applications alone. Changes to the profile or guide require a fresh review.
+
+**Match Jobs** saves and compares every posting in the background. Pending
+masters appear in comparisons and require approval before export. URL retrieval uses the network. Comparison and resume export
+use no model calls. Paste the full description when a site blocks retrieval.
+The local score estimates coverage of profile-supported evidence using required
+qualifications (45%), duties (35%), preferences (15%) and title (5%). Missing
+categories are skipped. Check excerpts and gaps separately, especially years,
+alternatives and eligibility. This is a wording heuristic, not an interview
+prediction. The dashboard estimates savings using the average paid generated
+application in the displayed list, less spending on each reused application.
+
+**Use this resume** exports only `resume.pdf`. Request a paid resume or
+plain-text cover letter independently. Outreach checks the posting locally.
+**Find contacts** reads public employer pages. Set optional `HUNTER_API_KEY`
+in .env and restart to enable the separate credit-consuming Hunter button.
+Use manual entry for SignalHire leads. Save draft edits before leaving the tab.
+Open Gmail to review and send, then mark the contact as sent in Tailored.
+
+The batch API defaults to `generate=false`. The explicit legacy `generate=true`
+flag still runs full generation. In MCP use `match_posting` for pasted text or
+`match_job_url` for URLs. Use `reuse_resume` after approving a master.
+
+All writers share Resume Guide 2.0 and the candidate's Headless template
+overrides. Generated resumes are checked before saving. Open the guide report
+to review PDF placement, long bullets and writing suggestions. Use **Check
+resume against guide** to review older applications without rewriting them.
+
+## Full generation
+
+For each job you choose to generate, Tailored runs a four-stage pipeline:
 
 1. **Fetch** — downloads the posting and extracts the text (paste fallback for
    login-walled sites, and for JavaScript-only pages that carry no schema.org
@@ -35,8 +69,8 @@ four-stage pipeline:
    (per-job depth dial, see below).
 3. **Tailor** — DeepSeek (`deepseek-flash`) selects and emphasizes the most relevant
    parts of your Master Profile and writes a matching cover letter.
-4. **Render** — nine print-tuned templates (see [Templates](#templates)) → PDF,
-   standalone HTML, and ATS-safe plain text.
+4. **Render** — save the resume as `resume.pdf` and the cover letter as UTF-8
+   plain text in `cover_letter.txt`.
 
 Compare all nine templates side by side, with live previews, on the in-app
 **Templates** page. The UI also follows your system's light/dark preference
@@ -163,7 +197,7 @@ nav for you, and an agent never follows the picker by itself (see
 
 The agent reads your master profile, fetches and analyzes the posting,
 optionally researches the company, and writes the tailored resume and cover
-letter back into Tailored, which renders the same PDF/HTML/ATS exports as the
+letter back into Tailored, which renders the same PDF and TXT exports as the
 built-in pipeline. The [truthfulness guard](#truthfulness) applies to agents
 too — it is enforced server-side on the write path, so a connected agent
 cannot save invented employers, titles, dates, degrees, or certifications;
@@ -279,8 +313,8 @@ re-renders the resume you already have, with no model call and no cost.
 
 Every typeface except Meridian's and Plainwork's system stacks is a latin-subset
 [SIL Open Font License](https://openfontlicense.org/) `.woff2` vendored into the
-repo and base64-inlined at render time, so an exported `resume.html` is a single
-standalone file that needs no network access to render correctly. A template
+repo and base64-inlined at render time, so the in-app resume preview works
+without network access. A template
 using an existing structural hint needs three files and no registry edits; see
 [docs/EXTENDING.md](docs/EXTENDING.md).
 
@@ -305,7 +339,7 @@ in your Master Profile, which means a hand edit cannot break that contract. A
 small x beside each bullet, entry and section removes it. The cover letter is
 edited the same way, in place, on its own tab.
 
-Save rewrites all five export files immediately. There is no AI call and no
+Save refreshes the resume PDF and any plain-text cover letter immediately. There is no AI call and no
 cost. The voice check then runs over what you wrote and reports what it found
 instead of refusing the save, since it is your own writing: curly quotes, the
 ellipsis character and invisible spaces can be fixed for you in one click, and
@@ -416,7 +450,7 @@ each agent session from the person's name rather than a remembered id.
 On **Add Jobs**, choose **Job URLs** (one per line) or **Paste job description**
 (an original URL is optional). Generation uses the selected person's Master
 Profile, applies the guide and job-title keyword references, and exports the
-Headless resume as PDF, Word, HTML, and ATS text. A single new job opens its
+Headless resume as a PDF and the cover letter as plain text. A single new job opens its
 application directly. Your information bank must contain the facts to use.
 
 The compact resume layout keeps GPA inline with education, uses Education when
@@ -428,7 +462,22 @@ measures the PDF before saving; work and project evidence takes priority over
 optional skills. Fitting preserves the information bank and saves the same
 selected content used by the preview and every export.
 
-After the resume is rendered, generation searches public sources for up to three
+For new applications, **Research** shows the extracted posting, qualification
+excerpts, responsibilities, location and company research. Public links use
+HTTPS. If page text and structured job data are insufficient, Tailored can
+render a public page in an isolated Chromium session. For inaccessible or
+incomplete listings, paste the full text with the employer and title. The
+parser retries an incomplete analysis once before requesting better input.
+
+**Resume Match** compares qualifications and exact keywords with the master
+profile and fitted resume. Expand a row to inspect the evidence. The model
+assesses relevance during tailoring and the app checks quoted excerpts.
+Review uncertain assessments and equivalencies yourself. The report adds
+no separate generation call or automatic rewrite. A nullable `match_json`
+column on the application and its versions holds the comparison. Editing
+resume content invalidates the current comparison. No old jobs are rerun.
+
+After rendering, Tailored considers up to ten candidates and shows up to three
 relevant recruiters, hiring managers, or teammates. The **Outreach** tab shows
 the employment evidence, published professional email when available, LinkedIn
 fallback, and short unsent drafts. Messages use Dale Carnegie's principles of
@@ -436,12 +485,13 @@ sincere interest, specific appreciation, respect for time, and one small questio
 Email drafts have a 100-word maximum; LinkedIn drafts have a 280-character maximum.
 Copy a draft, review it, and send it yourself. The app never sends messages.
 
-Employment and channel evidence is checked against reachable public company or
-LinkedIn pages. Emails are never constructed from naming patterns. A published
-email is not a guarantee of inbox deliverability, and blocked/private pages may
-leave no confirmed contact. When search finds names without usable evidence,
-a separate bounded retrieval step checks their sources and personal profile
-links before drafting. Team-page links must belong to the named person.
+Employment and email evidence may come from separate public sources, including
+employer pages, engineering blogs, professional profiles and conference bios.
+Work addresses must be published with the person's name and match the employer
+domain. Third-party excerpts also need the employer name. Publication does
+not establish deliverability. The search reserves two of five searches for
+email follow-up when the first pass finds no email. Draft edits stay local
+until you leave the tab. Copy the edited message before navigating away.
 Search/drafting failures appear in Outreach without
 discarding the resume. Regeneration refreshes contacts and drafts. The saved
 `application.outreach_json` column is added by the existing additive migration;
@@ -458,23 +508,28 @@ subscription is required. Restart the web app and MCP server after updating.
 ### Resume guide and job-title qualifications
 
 Both the built-in tailoring pipeline and the MCP workflow use the shared policy
-in `backend/app/services/resume_guidance.py`, adapted from the supplied
-*Resume guide 2.0* by the Headless Headhunter. It prioritizes qualifications,
-past-tense What/How/Result-or-Reason bullets, concise relevant evidence, and an
-empty headline/summary by default. Explicit candidate preferences override guide
-defaults; the master profile remains the only source of candidate facts.
+in `backend/app/services/resume_guidance.py`. The Headless Headhunter's guide
+focuses on showing a recruiter how and why the candidate used the qualifications
+for a target job title. Tailored uses that role-level guidance and ranks the
+requirements of each actual posting. It leads work and project entries with
+the strongest supported examples and records the evidence and material gaps
+in the tailoring notes. The master profile is the source of candidate facts.
+[*Resume guide 2.0*](https://www.headlessheadhunter.org/s/Resume-guide-20-m9k2.pdf)
 
 Resume previews and exports use the supplied Headless Resume Template, retained
 at `backend/resources/headless-resume-template.docx`. The shared HTML layout and
 `backend/templates/resume_guide.css` match its centered three-line header,
 combined Education & Certificates block, italic role lines, right-aligned dates,
-Arial typography, and page margins. A new `resume.docx` download fills the actual
-Word template, preserving its styles, numbering, page settings, and all package
-parts except the replaced body text. PDF/HTML use Chromium's layout engine;
-line wrapping can differ from Word. The template's measurements and section
-order override the guide's general advice and legacy resume identities.
-Cover letters retain their template styles. Existing
-exports change when re-rendered; existing resume text changes when regenerated.
+Arial typography, and page margins. Chromium renders the resume PDF. The
+template's measurements and section order override the guide's general advice.
+Engineering resumes lead with projects unless work history provides stronger evidence.
+Only work and project bullets count toward placement. Placement never triggers
+a paid retry. The advisory 75% target compares up to 15 distinct postings in the same family and
+uses supported keywords required in this posting or repeated in the sample.
+With no such priorities, all supported posting keywords count. The report
+also shows the broader keyword count and flags samples under 10 as preliminary.
+Only the resume PDF and plain-text cover letter appear in downloads. Files
+from older formats remain on disk and are no longer refreshed.
 
 The [published qualification sheet](https://docs.google.com/spreadsheets/d/e/2PACX-1vRg7oze-BnheKtSvQH2ApktuRYyWaXOuvE9hgke4puccxX4Gs5I9-xAfxaKgRoYxYh6W1DlyqSA9e2c/pubhtml#gid=0)
 is bundled in `backend/app/fixtures/resume_keywords.json` as a November 10, 2026
@@ -486,8 +541,10 @@ candidate has a skill. The API receives up to three conservative title matches;
 the MCP guide includes the catalog for the agent to match against the full
 posting, including market. Unmatched titles use the posting alone. The snapshot
 is not refreshed automatically; update the JSON from the qualification tab to
-adopt later sheet changes. Guide bullet/keyword placement targets are writing
-guidance, not guaranteed semantic or rendered-line validation.
+adopt later sheet changes. Tailored checks whether each cited priority bullet
+fits completely in the top half of the exported PDF's first page. Placement
+issues appear in the tailoring notes, and MCP saves return the
+measured placement of cited bullets.
 
 ### Frontend (Node required for development only)
 
@@ -553,7 +610,7 @@ tailored/
 
 - Dashboard polling stops until refresh if one status fetch fails.
 - Project bullets aren't editable in the profile editor (preserved on save).
-- Browser-printing an exported resume.html always uses Letter (PDF exports honor the page-size setting of the person the application belongs to).
+- Resume PDF exports honor the page-size setting of the person the application belongs to.
 - Standard-depth research is domain-restricted only when a company domain was detected in the posting.
 - Token spend from a failed generation isn't counted into the displayed cost.
 

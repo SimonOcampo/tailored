@@ -3,7 +3,6 @@ import { Link } from "react-router-dom";
 import {
   archiveApplication,
   deleteApplication,
-  generateApplication,
   listApplications,
   patchApplication,
   restoreApplication,
@@ -82,7 +81,7 @@ export function usePolling(
         const list = await listApplications(id, archived ? { archived: true } : undefined);
         if (stopped) return;
         setFetched({ profileId: id, list });
-        active = list.some((a) => !TERMINAL_STATUSES.includes(a.status));
+        active = list.some((a) => a.recommendation?.matching || !TERMINAL_STATUSES.includes(a.status));
       } catch {
         active = false; // stop polling on fetch error; navigating back restarts it
       }
@@ -221,11 +220,19 @@ export default function DashboardScreen() {
     });
   }
 
+  const reused = apps.filter(a=>a.library_id);
+  const generated = apps.filter(a=>a.has_resume && !a.library_id);
+  const paid = generated.filter(a=>a.cost_usd>0);
+  const spend = apps.reduce((sum,a)=>sum+a.cost_usd,0);
+  const average = paid.reduce((sum,a)=>sum+a.cost_usd,0)/Math.max(1,paid.length);
+  const saved = reused.reduce((sum,a)=>sum+Math.max(0,average-a.cost_usd),0);
   const chosen = rows.filter((a) => selected.has(a.id));
 
   return (
     <div>
       <h1>Dashboard</h1>
+      <p className="muted">{reused.length} reused · {generated.length} generated · ${spend.toFixed(3)} tracked spend
+        {paid.length>0 && <span title="Mean paid application cost minus costs on reused applications in this list"> · ~${saved.toFixed(3)} estimated savings</span>}</p>
       {error && <div className="alert alert-error">{error}</div>}
 
       <div className="tabs">
@@ -322,18 +329,14 @@ export default function DashboardScreen() {
                     ))}
                   </select>
                 </td>
-                <td><StatusBadge app={a} /></td>
+                <td>{a.recommendation && a.status === "not_started" ?
+                  <div className="match-summary">
+                    <strong>{a.recommendation.matching ? "Matching…" : a.recommendation.needs_paste ? "Paste posting" : a.recommendation.verdict || "Review library"}</strong>
+                    <div>{a.recommendation.name}{a.recommendation.pending_review && " · Pending review"}</div>
+                  </div> : <><StatusBadge app={a} /> {a.library_id ? "Reused" : ""}</>}</td>
                 <td>{a.applied_at ? new Date(a.applied_at).toLocaleDateString() : ""}</td>
                 <td>{new Date(a.last_activity_at).toLocaleDateString()}</td>
                 <td>
-                  {a.status === "not_started" && (
-                    <button
-                      className="btn btn-small"
-                      onClick={() => run(() => generateApplication(a.id))}
-                    >
-                      Generate
-                    </button>
-                  )}{" "}
                   <Link to={`/applications/${a.id}`}>Open</Link>
                 </td>
               </tr>
@@ -370,7 +373,7 @@ export default function DashboardScreen() {
             <div className="card-title">Delete permanently?</div>
             <p>
               This deletes {confirming.length === 1 ? "this application" : "these applications"},
-              {" "}their timeline, and the exported PDF and HTML files on disk. It cannot be undone.
+              {" "}their timeline, and the exported files on disk. It cannot be undone.
             </p>
             <ul>
               {confirming.map((a) => (

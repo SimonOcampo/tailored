@@ -31,6 +31,9 @@ import anyio.to_thread  # noqa: E402
 from mcp.server import MCPServer  # noqa: E402
 
 from backend import mcp_ops  # noqa: E402
+from sqlmodel import Session
+from backend.app.services import library, pipeline
+from backend.app.models import Job, Application
 from backend.app.config import get_settings  # noqa: E402
 from backend.app.db import get_engine, init_db  # noqa: E402
 
@@ -259,12 +262,12 @@ async def report_fetch_blocked(application_id: int, reason: str) -> dict:
 
 
 @mcp.tool()
-async def save_parsed_posting(application_id: int, parsed: dict) -> dict:
+async def save_parsed_posting(application_id: int, parsed: dict, posting_text: str = "") -> dict:
     """Save your structured analysis of the posting as ParsedPosting JSON
     (title, company, company_domain, must_haves, nice_to_haves, keywords,
     seniority, tone - see get_workflow_guide for the schema). Call this right
     after create_application; the dashboard shows company/title from it."""
-    return await _run(mcp_ops.save_parsed_posting, _engine, application_id, parsed)
+    return await _run(mcp_ops.save_parsed_posting, _engine, application_id, parsed, posting_text)
 
 
 @mcp.tool()
@@ -283,10 +286,11 @@ async def save_tailored_resume(
     resume: dict,
     cover_letter_md: str,
     tailoring_notes: str = "",
+    matches: list[dict] | None = None,
 ) -> dict:
     """The final, truthfulness- and style-gated write. Save the tailored resume
     (ResumeDoc JSON - schema in get_workflow_guide) plus the cover letter
-    (markdown); Tailored then renders and exports PDF, HTML, and ATS text. The
+    (plain text). Tailored exports only resume.pdf and cover_letter.txt. The
     resume is verified server-side against the master profile: any experience,
     education, or certification entry not present in the master profile is
     rejected and you receive the exact violation list - correct the resume to
@@ -294,8 +298,10 @@ async def save_tailored_resume(
     prose is also checked against the voice contract (no em dashes, emoji,
     curly quotes, ellipsis characters, invisible spaces, or a short list of
     recruitment cliches; see get_workflow_guide); a violation is rejected with
-    the same kind of correctable list. On success returns status 'ready' with
-    the export directory and files."""
+    the same kind of correctable list. On success returns status 'ready', the
+    export directory and files, and resume_placement for cited evidence. The
+    placement lists contain complete early, late, or unmeasurable bullets.
+    Placement is null when no bullets were cited."""
     return await _run(
         mcp_ops.save_tailored_resume,
         _engine,
@@ -304,6 +310,7 @@ async def save_tailored_resume(
         resume,
         cover_letter_md,
         tailoring_notes,
+        matches,
     )
 
 
@@ -337,6 +344,113 @@ async def get_application(application_id: int) -> dict:
     Call after save_tailored_resume to confirm 'ready' and the candidate's
     page limit. A null page count means no readable PDF is available."""
     return await _run(mcp_ops.get_application, _engine, application_id)
+
+
+
+def _library_call(fn, *args):
+    with Session(_engine) as session:
+        result = fn(session, *args)
+        session.commit()
+        return result
+
+
+@mcp.tool()
+async def resume_library(profile_id: int) -> dict:
+    """Review pending and approved masters, suggested families and saved resumes."""
+    return await _run(_library_call, library.catalog, profile_id)
+
+
+def _preview_resume(session, profile_id, resume):
+    from backend.app.schemas import ResumeDoc
+    result = library.preview(library.owner(session, profile_id), ResumeDoc.model_validate(resume),
+                             _settings.data_dir)
+    result.pop("html")
+    return result
+
+
+@mcp.tool()
+async def preview_library_resume(profile_id: int, resume: dict) -> dict:
+    """Check edits and show proposed one-page cuts before approval. No changes or AI calls."""
+    return await _run(_library_call, _preview_resume, profile_id, resume)
+
+
+@mcp.tool()
+async def approve_resume(profile_id: int, name: str, source_id: int,
+                         previous_id: int | None = None, resume: dict | None = None) -> dict:
+    """Approve a reviewed snapshot, optionally replacing a previous version."""
+    data = library.Approval(name=name, source_id=source_id, previous_id=previous_id, resume=resume)
+    return await _run(_library_call, library.approve, profile_id, data, _settings.data_dir)
+
+
+@mcp.tool()
+async def retire_resume(profile_id: int, entry_id: int) -> dict:
+    """Retire an approved library entry. Existing applications keep their copies."""
+    await _run(_library_call, library.retire, profile_id, entry_id)
+    return {"retired": True}
+
+
+def _match_posting(session, profile_id, text):
+    library.owner(session, profile_id)
+    if not text.strip() or len(text) > 200000:
+        raise ValueError("Supply a full posting up to 200,000 characters.")
+    job = Job(url="Pasted job description", raw_text=text, fetch_status="pasted")
+    session.add(job)
+    session.flush()
+    app = Application(profile_id=profile_id, job_id=job.id, status="not_started")
+    session.add(app)
+    session.flush()
+    return dict(application_id=app.id, **library.recommendations(session, app.id))
+
+
+def _match_url(session, profile_id, url):
+    from backend.app.api.applications import posting_key
+    from sqlmodel import select
+    library.owner(session, profile_id)
+    key = posting_key(url)
+    if not key:
+        raise ValueError("Enter a public job URL.")
+    for app, job in session.exec(select(Application, Job).join(Job, Application.job_id == Job.id)
+                                 .where(Application.profile_id == profile_id).order_by(Application.id.desc())):
+        if posting_key(job.url) == key:
+            return dict(application_id=app.id, duplicate=True)
+    job = Job(url=url)
+    session.add(job)
+    session.flush()
+    app = Application(profile_id=profile_id, job_id=job.id, status="not_started",
+                      recommendation_json=library.MATCHING)
+    session.add(app)
+    session.commit()
+    return dict(application_id=app.id, **library.recommendations(session, app.id))
+
+
+@mcp.tool()
+async def match_job_url(profile_id: int, url: str) -> dict:
+    """Save and compare a URL for free. Returns the existing job for duplicates."""
+    return await _run(_library_call, _match_url, profile_id, url)
+
+
+@mcp.tool()
+async def match_posting(profile_id: int, posting_text: str) -> dict:
+    """Save pasted text and compare locally before any generation."""
+    return await _run(_library_call, _match_posting, profile_id, posting_text)
+
+
+@mcp.tool()
+async def recommend_resumes(application_id: int, posting_text: str = "") -> dict:
+    """Compare all current masters locally. Only approved versions can be reused."""
+    return await _run(_library_call, library.recommendations, application_id, posting_text)
+
+
+@mcp.tool()
+async def reuse_resume(application_id: int, entry_id: int) -> dict:
+    """Copy and export an approved resume at no cost after the user chooses."""
+    return await _run(_library_call, library.reuse, application_id, entry_id, _settings.data_dir)
+
+
+@mcp.tool()
+async def generate_supporting_materials(application_id: int) -> dict:
+    """Paid DeepSeek research, cover and outreach for a reused resume. Requires explicit user choice."""
+    return await _run(pipeline.generate_materials, application_id, _engine)
 
 
 if __name__ == "__main__":

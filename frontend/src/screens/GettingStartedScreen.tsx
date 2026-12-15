@@ -134,7 +134,7 @@ export default function GettingStartedScreen() {
             Watch generation and the truthfulness check on the <Link to="/">Dashboard</Link>.
           </li>
           <li>
-            Compare <Link to="/templates">templates</Link> and export PDF / HTML / ATS text.
+            Compare <Link to="/templates">templates</Link> and download your resume as a PDF and cover letter as plain text.
           </li>
         </ol>
       </div>

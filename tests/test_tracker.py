@@ -45,7 +45,9 @@ def make_profile(client) -> int:
 
 
 def make_application(client, profile_id: int, **batch) -> int:
-    body = {"profile_id": profile_id, "jobs": [{"url": "https://example.com/job"}]}
+    from uuid import uuid4
+    body = {"profile_id": profile_id, "jobs": [{"url": f"https://example.com/job/{uuid4()}",
+            "posting_text": "Software Engineer. Requirements: Python and SQL. Build and test software."}]}
     body.update(batch)
     resp = client.post("/api/applications/batch", json=body)
     assert resp.status_code == 200, resp.text
@@ -492,10 +494,11 @@ def test_generate_false_creates_saved_job_without_running_anything(client):
     assert client.calls["process"] == []  # nothing queued, nothing spent
 
 
-def test_generate_defaults_to_true(client):
+def test_generate_defaults_to_free_matching(client):
     pid = make_profile(client)
     aid = make_application(client, pid)
-    assert client.calls["process"] == [aid]
+    assert client.calls["process"] == []
+    assert client.get(f"/api/applications/{aid}").json()["status"] == "not_started"
 
 
 def test_generate_endpoint_starts_a_saved_job(client):
@@ -514,7 +517,7 @@ def test_generate_endpoint_starts_a_saved_job(client):
 
 def test_generate_endpoint_refuses_an_already_started_job(client):
     pid = make_profile(client)
-    aid = make_application(client, pid)  # status 'queued'
+    aid = make_application(client, pid, generate=True)  # explicit paid job
 
     resp = client.post(f"/api/applications/{aid}/generate")
     assert resp.status_code == 409

@@ -121,3 +121,36 @@ def test_deep_uses_search_then_fetch_tools(deepseek_fake):
         "web_fetch_20260209",
     ]
     assert [t["max_uses"] for t in call["tools"]] == [8, 8]
+
+
+def test_posting_analysis_checks_for_sources_and_preserves_alternatives():
+    from backend.app.services.research import analysis_problem
+
+    body = "Backend Engineer at Acme. Requirements: Python or Java. Build services."
+    parsed = ParsedPosting(title="Backend Engineer", company="Acme", keywords=["Python", "Java"],
+        must_haves=["Python or Java"], sources=[{"requirement":"Python or Java", "quote":"Python or Java"}])
+    assert not analysis_problem(parsed, body)
+    assert analysis_problem(parsed, body.replace("Python or", ""))
+    assert analysis_problem(parsed, body + " Preferred qualifications: AWS")
+    assert analysis_problem(parsed.model_copy(update={"company":"Unknown"}), body)
+
+
+def test_report_requires_exact_evidence_in_final_resume():
+    import json
+    from backend.app.services.tailor import match_report
+    from backend.app.schemas import MasterProfile, MatchEvidence, ResumeDoc, Contact
+
+    profile = MasterProfile(summary_notes="Built services using Python and SQL. Mentored peers.")
+    resume = ResumeDoc(contact=Contact(name="Alex"), headline="Engineer", summary="Built Python services with JavaScript.")
+    parsed = ParsedPosting(title="Engineer", company="Acme", keywords=["Python", "Java", "JavaScript", "SQL"],
+        must_haves=["Backend", "Leadership", "AWS"], nice_to_haves=["Databases", "APIs"])
+    refs = [MatchEvidence(requirement="Backend", assessment="supported",
+                          profile_quote="Built services using Python", resume_quote="Built Python services"),
+            MatchEvidence(requirement="Leadership", assessment="supported", profile_quote="Mentored peers."),
+            MatchEvidence(requirement="AWS", assessment="gap"),
+            MatchEvidence(requirement="Databases", assessment="supported", profile_quote="SQL", resume_quote="SQL"),
+            MatchEvidence(requirement="APIs", assessment="supported", profile_quote="Made APIs", resume_quote="Built")]
+    rows = json.loads(match_report(parsed, profile, resume, refs))
+    assert [row["status"] for row in rows] == ["Covered", "Omitted", "Profile gap", "Review", "Review",
+                                               "Covered", "No exact match", "Review", "Omitted"]
+    assert not rows[3]["resume"] and not rows[4]["profile"]

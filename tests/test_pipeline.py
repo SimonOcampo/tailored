@@ -165,11 +165,9 @@ def test_process_application_reaches_ready_with_exports(
         assert len(versions) == 1
         assert versions[0].version == 1
 
-    assert (export_dir / "resume.html").read_text(encoding="utf-8")
-    assert (export_dir / "resume.txt").read_text(encoding="utf-8")
+    assert {p.name for p in export_dir.iterdir()} == {"resume.pdf", "cover_letter.txt"}
     assert (export_dir / "cover_letter.txt").read_text(encoding="utf-8")
     assert (export_dir / "resume.pdf").read_bytes() == b"%PDF-1.4 fake"
-    assert (export_dir / "cover_letter.pdf").read_bytes() == b"%PDF-1.4 fake"
 
     tasks = [c["task"] for c in deepseek_fake.calls]
     assert tasks == ["intake", "parse_posting", "research_standard", "tailor"]
@@ -501,6 +499,60 @@ def test_the_pipeline_passes_voice_notes_to_the_model(
     pipeline.process_application(app_id, engine=engine, deepseek=deepseek_fake)
     tailor_calls = [c for c in deepseek_fake.calls if c.get("task") == "tailor"]
     assert "Plain and direct. Short sentences." in tailor_calls[-1]["user_content"]
+    assert POSTING_TEXT in tailor_calls[-1]["user_content"]
+    pipeline.regenerate_application(app_id, "Keep strong wording", engine=engine, deepseek=deepseek_fake)
+    calls = [c for c in deepseek_fake.calls if c.get("task") == "tailor"]
+    assert len(calls) == 2
+    assert POSTING_TEXT in calls[-1]["user_content"]
+
+
+def test_bad_evidence_quote_retries_before_export(
+    engine, deepseek_fake, pipeline_settings, fetched_ok, pdf_faked, monkeypatch
+):
+    app_id = seed_application(engine, deepseek_fake)
+    original = pipeline.tailor_application
+
+    def draft(*args, **kwargs):
+        result, usage = original(*args, **kwargs)
+        if "unique, exact" not in (kwargs["feedback"] or ""):
+            result.tailoring_notes = 'Evidence: "missing proof"'
+        return result, usage
+
+    monkeypatch.setattr(pipeline, "tailor_application", draft)
+    pipeline.process_application(app_id, engine=engine, deepseek=deepseek_fake)
+    assert len([c for c in deepseek_fake.calls if c.get("task") == "tailor"]) == 2
+    with Session(engine) as session:
+        assert session.get(Application, app_id).status == "ready"
+        assert "missing proof" not in session.exec(select(ApplicationVersion)).one().tailoring_notes
+
+
+def test_late_evidence_is_advisory_without_paid_retry(
+    engine, deepseek_fake, pipeline_settings, fetched_ok, pdf_faked, monkeypatch,
+):
+    app_id = seed_application(engine, deepseek_fake)
+    original = pipeline.tailor_application
+    proof = "FastAPI event-ingestion service"
+    drafts = []
+
+    def draft(*args, **kwargs):
+        result, usage = original(*args, **kwargs)
+        drafts.append(result)
+        result.tailoring_notes = f'Evidence: "{proof}"'
+        return result, usage
+
+    def prepare(resume, *args, tailoring_notes, **kwargs):
+        bullet, = render.cited_bullets(resume, tailoring_notes)
+        return render.PreparedResume(resume, b"first PDF", render.EvidencePlacement(late=(bullet,)))
+
+    monkeypatch.setattr(pipeline, "tailor_application", draft)
+    monkeypatch.setattr(render, "prepare_tailored_resume", prepare)
+    pipeline.process_application(app_id, engine=engine, deepseek=deepseek_fake)
+    assert len(drafts) == 1
+    with Session(engine) as session:
+        app = session.get(Application, app_id)
+        assert app.status == "ready"
+        assert "Priority evidence below" in app.tailoring_notes
+        assert (Path(app.export_dir) / "resume.pdf").read_bytes() == b"first PDF"
 
 
 def test_the_pipeline_passes_the_most_recent_source_document_as_voice(
@@ -566,3 +618,65 @@ def test_a_voice_sample_cannot_smuggle_in_an_employer(
         app = session.get(Application, app_id)
         assert app.status == "error"
         assert "Nonexistent Holdings" in (app.error_message or "")
+
+
+@pytest.mark.parametrize("text", [
+    "https://careers-powerschool.icims.com/jobs/53182/job",
+    "https://recruiting.ultipro.com/OpportunityApply?opportunityId=123",
+    pytest.param('{"domain":"microsoft.com","configs":"' + "x" * 480000 + '"}', id="microsoft-config"),
+    "This job has expired. See all other opportunities here.",
+    "Application form First name Last name Email Upload resume",
+])
+def test_invalid_input_never_reaches_generation(engine, deepseek_fake, pipeline_settings, text):
+    app_id = seed_application(engine, deepseek_fake)
+    pipeline.resume_after_paste(app_id, text, engine, deepseek_fake)
+    with Session(engine) as session:
+        app = session.get(Application, app_id)
+        assert app.status == "needs_paste" and app.error_message
+        assert not app.resume_json
+    assert [call["task"] for call in deepseek_fake.calls] == ["intake"]
+
+
+def test_empty_parse_retries_once_and_accounts_for_both_calls(engine, deepseek_fake, pipeline_settings, monkeypatch):
+    from backend.app.schemas import ParsedPosting
+    app_id = seed_application(engine, deepseek_fake)
+    deepseek_fake.fake_mode = False
+    def empty(**kwargs):
+        assert kwargs["task"] == "parse_posting"
+        return ParsedPosting(title="Senior Backend Engineer", company="Acme Robotics"), UsageInfo(cost_usd=.03)
+    monkeypatch.setattr(deepseek_fake, "structured", empty)
+    pipeline.resume_after_paste(app_id, POSTING_TEXT, engine, deepseek_fake)
+    with Session(engine) as session:
+        app = session.get(Application, app_id)
+        assert app.status == "needs_paste"
+        assert app.cost_usd == .06
+        assert not app.resume_json
+
+def test_independent_resume_and_cover_actions(
+    engine, deepseek_fake, pipeline_settings, fetched_ok, pdf_faked, monkeypatch
+):
+    app_id = seed_application(engine, deepseek_fake, depth="quick")
+    with Session(engine) as session:
+        app = session.get(Application, app_id)
+        app.resume_only = True
+        session.add(app)
+        session.commit()
+    monkeypatch.setattr(pipeline, "_finish_outreach", lambda *args: pytest.fail("unexpected outreach"))
+    pipeline.process_application(app_id, engine, deepseek_fake)
+    with Session(engine) as session:
+        app = session.get(Application, app_id)
+        assert app.status == "ready" and app.cover_letter_md is None
+        path = Path(app.export_dir)
+        pdf = (path/"resume.pdf").read_bytes()
+        assert not (path/"cover_letter.txt").exists()
+        original = app.resume_json
+    deepseek_fake.calls.clear()
+    pipeline.cover_only(app_id, engine, deepseek_fake)
+    assert [item["task"] for item in deepseek_fake.calls] == ["cover"]
+    with Session(engine) as session:
+        app = session.get(Application, app_id)
+        assert app.resume_json == original and app.version == 2
+        assert app.cover_letter_md and app.status == "ready"
+        assert (path/"cover_letter.txt").read_text(encoding="utf8") == app.cover_letter_md
+        assert (path/"resume.pdf").read_bytes() == pdf
+        assert not app.outreach_json

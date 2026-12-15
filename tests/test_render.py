@@ -132,9 +132,9 @@ def test_resume_guide_computed_formatting_across_templates():
                 for selector, style in actual.items():
                     assert style["font"] == "Arial, sans-serif", (template, selector)
                     assert style["color"] == "rgb(0, 0, 0)", (template, selector)
-                    leading = 1.15 if selector == ".name" else 4 / 3 if selector == ".contact-line" else 1.5
+                    leading = 1.15 if selector in (".name", ".contact-line") else 1.5
                     assert style["leading"] == pytest.approx(leading, abs=0.001)
-                    pt = 14 if selector == ".name" else 12 if selector == ".contact-line" else 10.5
+                    pt = 14 if selector == ".name" else 9.5 if selector == ".contact-line" else 10.5
                     assert style["size"] == pytest.approx(pt * 4 / 3, abs=0.001)
                     weight = "700" if selector in (".name", ".section-title") else "400"
                     assert style["weight"] == weight, (template, selector)
@@ -180,7 +180,7 @@ def test_render_cover_letter_html_escapes_raw_html():
     assert "<strong>Sincerely</strong>" in html_out
 
 
-def test_export_application_writes_six_files(tmp_path, monkeypatch):
+def test_export_application_writes_only_pdf_and_plain_cover(tmp_path, monkeypatch):
     calls = []
 
     def fake_render_pdf(html, out_path, page_size="Letter"):
@@ -198,21 +198,22 @@ def test_export_application_writes_six_files(tmp_path, monkeypatch):
         data_dir=tmp_path,
     )
     assert export_dir == tmp_path / "exports" / "42"
-    for name in (
-        "resume.pdf",
-        "resume.docx",
-        "resume.html",
-        "resume.txt",
-        "cover_letter.pdf",
-        "cover_letter.txt",
-    ):
-        f = export_dir / name
-        assert f.exists(), f"missing export: {name}"
-        assert f.stat().st_size > 0, f"empty export: {name}"
-    assert len(calls) == 2  # resume.pdf + cover_letter.pdf
-    assert (export_dir / "cover_letter.txt").read_text(encoding="utf-8").startswith(
-        "Dear Hiring Manager,"
+    assert {p.name for p in export_dir.iterdir()} == {"resume.pdf", "cover_letter.txt"}
+    assert len(calls) == 1
+    assert (export_dir / "cover_letter.txt").read_text(encoding="utf-8") == (
+        "Dear Hiring Manager,\n\nHello there."
     )
+    old = export_dir / "resume.docx"
+    old.write_bytes(b"historical")
+    render_mod.export_application(42, resume, "", resume.contact, "slate", tmp_path, resume_pdf=b"%PDF")
+    assert old.read_bytes() == b"historical"
+    assert render_mod.exported_files(export_dir) == ["resume.pdf"]
+    assert not (export_dir / "cover_letter.txt").exists()
+
+
+def test_plain_cover_preserves_links_and_paragraphs():
+    text = "Dear **team**,\n\nSee [sample](https://example.org) & my work.\n\nAda"
+    assert render_mod.plain_cover(text) == "Dear team,\n\nSee sample (https://example.org) & my work.\n\nAda"
 
 
 @pytest.mark.pdf

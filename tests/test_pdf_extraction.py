@@ -8,6 +8,7 @@ the eye and extracts as garbage to an ATS.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,11 @@ pytestmark = pytest.mark.pdf
 def _fixture_resume():
     data = json.loads((FIXTURES_DIR / "tailor.json").read_text(encoding="utf-8"))
     return TailorResult.model_validate(data).resume
+
+
+def _printed_month(value: str) -> str:
+    """Fixture dates are stored as YYYY-MM and printed as MM/YYYY."""
+    return datetime.strptime(value, "%Y-%m").strftime("%m/%Y")
 
 
 @pytest.fixture(scope="module")
@@ -74,7 +80,8 @@ def test_pdf_extraction_preserves_every_employer_title_and_date(
         if section.type != "experience":
             continue
         for item in section.items:
-            for field in (item.company, item.role, item.start):
+            for field in (item.company, item.role, _printed_month(item.start),
+                          _printed_month(item.end) if item.end else "Current"):
                 assert field in text, (
                     f"{template}: {field!r} missing from extracted PDF text. "
                     "The font subset or the markup has broken text extraction."
@@ -134,7 +141,7 @@ def test_pdf_extraction_preserves_field_order_within_each_item(
         for section in resume.sections
         if section.type == "experience"
         for item in section.items
-        for value in (item.role, item.company, item.start)
+        for value in (item.role, item.company, _printed_month(item.start))
     ]
     cursor = 0
     matched: list[str] = []

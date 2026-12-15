@@ -2,16 +2,19 @@
 HTML preview, and export downloads."""
 from __future__ import annotations
 
+import json
 import shutil
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit
+from threading import Lock
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel, ConfigDict, ValidationError
-from sqlalchemy import func
+from pydantic import BaseModel, ConfigDict, ValidationError, Field
+from sqlalchemy import func, update
 from sqlmodel import Session, select
 
 from ..db import get_session
@@ -31,7 +34,8 @@ from ..models import (
     set_resume,
 )
 from ..schemas import ResumeDoc, OutreachPlan
-from ..services import pipeline, render
+from ..services import pipeline, render, guide_review, library, email_contacts
+from ..models import get_master_profile
 from ..services.person_settings import settings_for
 from ..services.removal import delete_application_rows
 from ..services.render import TEMPLATES
@@ -42,15 +46,7 @@ router = APIRouter()
 PROCESSING_STATUSES = ("fetching", "researching", "tailoring", "rendering")
 
 DEPTHS = ("quick", "standard", "deep")
-EXPORT_KINDS = (
-    "resume.pdf",
-    "resume.docx",
-    "resume.html",
-    "resume.txt",
-    "cover_letter.pdf",
-    "cover_letter.txt",
-)
-
+EXPORT_KINDS = render.EXPORT_FILES
 
 # --- Serializers -----------------------------------------------------------
 
@@ -59,7 +55,9 @@ def application_summary(
     app_row: Application, job: Job, last_activity_at: datetime | None = None
 ) -> dict[str, Any]:
     parsed = get_parsed(job)
+    summary = json.loads(app_row.recommendation_json or "null") if not app_row.resume_json else None
     return {
+        "recommendation": summary,
         "id": app_row.id,
         "profile_id": app_row.profile_id,
         "status": app_row.status,
@@ -72,9 +70,11 @@ def application_summary(
         "template": app_row.template,
         "depth": job.depth,
         "url": job.url,
-        "company": parsed.company if parsed is not None else None,
-        "title": parsed.title if parsed is not None else None,
+        "company": parsed.company if parsed is not None else (summary or {}).get("company"),
+        "title": parsed.title if parsed is not None else (summary or {}).get("title"),
         "cost_usd": app_row.cost_usd,
+        "library_id": app_row.library_id,
+        "has_resume": bool(app_row.resume_json),
         "created_at": app_row.created_at.replace(tzinfo=timezone.utc).isoformat(),
         "last_activity_at": (last_activity_at or app_row.created_at)
             .replace(tzinfo=timezone.utc).isoformat(),
@@ -99,11 +99,14 @@ def application_detail(
     detail.update(
         {
             "resume": resume.model_dump() if resume is not None else None,
+            "guide": json.loads(app_row.guide_json) if app_row.guide_json else None,
             "cover_letter_md": app_row.cover_letter_md,
             "tailoring_notes": app_row.tailoring_notes,
             "outreach": OutreachPlan.model_validate_json(app_row.outreach_json).model_dump() if app_row.outreach_json else None,
             "research": get_findings(brief).model_dump() if brief is not None else None,
             "parsed": parsed.model_dump() if parsed is not None else None,
+            "match_report": json.loads(app_row.match_json) if app_row.match_json else None,
+            "posting_text": job.raw_text if app_row.match_json else None,
             "raw_text_present": bool(job.raw_text),
             "events": [event_payload(e) for e in events],
         }
@@ -206,7 +209,7 @@ class BatchRequest(BaseModel):
     jobs: list[BatchJobIn]
     default_depth: Optional[str] = None
     default_template: Optional[str] = None
-    generate: bool = True
+    generate: bool = False
 
 
 class PasteRequest(BaseModel):
@@ -246,6 +249,18 @@ class EventIn(BaseModel):
 
 
 # --- Routes ----------------------------------------------------------------
+
+
+def posting_key(url):
+    try:
+        parts = urlsplit(url)
+        if not parts.hostname:
+            return None
+        query = sorted((k, v) for k, v in parse_qsl(parts.query)
+                       if not k.lower().startswith("utm_") and k not in {"gh_src", "source", "ref", "trk"})
+        return parts.hostname.lower(), parts.path.rstrip("/"), urlencode(query), parts.fragment if "/" in parts.fragment else ""
+    except ValueError:
+        return None
 
 
 @router.post("/applications/batch")
@@ -291,23 +306,39 @@ def create_batch(
             raise HTTPException(status_code=422, detail="Job description exceeds 200,000 characters")
         resolved.append((url or "Pasted job description", depth, template, posting_text))
 
-    results: list[dict[str, Any]] = []
+    results = []
+    existing = {}
+    if not body.generate:
+        # Serialize duplicate detection with inserts, including across browser tabs.
+        session.execute(update(Profile).where(Profile.id == profile.id).values(name=Profile.name))
+        for prior, previous_job in session.exec(select(Application, Job).join(Job, Application.job_id == Job.id)
+                                               .where(Application.profile_id == profile.id).order_by(Application.id)):
+            key = posting_key(previous_job.url)
+            if key:
+                existing[key] = (prior, previous_job)
     for url, depth, template, posting_text in resolved:
+        key = posting_key(url)
+        if key and key in existing:
+            prior, previous_job = existing[key]
+            results.append(dict(application_detail(session, prior, previous_job), duplicate=True))
+            continue
         job = Job(url=url, depth=depth, raw_text=posting_text,
                   fetch_status="pasted" if posting_text else "pending")
         session.add(job)
-        session.commit()
-        session.refresh(job)
-        app_row = Application(
-            profile_id=body.profile_id,
-            job_id=job.id,
-            template=template,
-            status="queued" if body.generate else "not_started",
-        )
+        session.flush()
+        app_row = Application(profile_id=profile.id, job_id=job.id, template=template,
+                              status="queued" if body.generate else "not_started",
+                              recommendation_json=None if body.generate else library.MATCHING)
         session.add(app_row)
-        session.commit()
-        session.refresh(app_row)
+        session.flush()
+        if key and not body.generate:
+            existing[key] = app_row, job
         results.append(application_detail(session, app_row, job))
+    session.commit()
+    if not body.generate:
+        for created in results:
+            if not created.get("duplicate"):
+                pipeline.schedule_run(background_tasks, library.match_saved, created["id"], request.app.state.engine)
     if body.generate:
         # Scheduled last (see pipeline.schedule_run), through the module
         # attribute so tests can monkeypatch pipeline.
@@ -345,9 +376,17 @@ def list_applications(
         .group_by(ApplicationEvent.application_id)
     ).all())
     out: list[dict[str, Any]] = []
+    revisions = {}
     for app_row in rows:
         job = session.get(Job, app_row.job_id)
         if job is not None:
+            if app_row.status == "not_started" and job.raw_text and not app_row.resume_json:
+                if app_row.profile_id not in revisions:
+                    profile = session.get(Profile, app_row.profile_id)
+                    revisions[app_row.profile_id] = library.active_library(session, profile)[1]
+                cached = json.loads(app_row.recommendation_json or "{}")
+                if not cached.get("matching") and cached.get("revision") != revisions[app_row.profile_id]:
+                    library.recommendations(session, app_row.id)
             out.append(application_summary(app_row, job, latest.get(app_row.id)))
     return out
 
@@ -457,6 +496,7 @@ def regenerate(
     application_id: int,
     body: RegenerateRequest,
     background_tasks: BackgroundTasks,
+    resume_only: bool = False,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     app_row, job = _get_app_and_job(session, application_id)
@@ -467,6 +507,13 @@ def regenerate(
         )
     if not body.feedback.strip():
         raise HTTPException(status_code=422, detail="feedback must not be empty")
+    if resume_only:
+        if pipeline.is_live(application_id) or app_row.status != "ready":
+            raise HTTPException(409, "Please wait until the resume is ready.")
+        app_row.resume_only = True
+        app_row.status = "queued"
+        session.add(app_row)
+        session.commit()
     detail = application_detail(session, app_row, job)
     pipeline.schedule_run(
         background_tasks, pipeline.regenerate_application, app_row.id, body.feedback)
@@ -572,20 +619,27 @@ def retry(
 def generate(
     application_id: int,
     background_tasks: BackgroundTasks,
+    resume_only: bool = False,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     """Start the pipeline for a saved job. /retry covers every other state."""
     app_row, job = _get_app_and_job(session, application_id)
-    if app_row.status != "not_started":
+    if app_row.recommendation_json == library.MATCHING or pipeline.is_live(application_id):
+        raise HTTPException(409, "Wait for matching to finish.")
+    if resume_only and (not job.raw_text or json.loads(app_row.recommendation_json or "{}").get("needs_paste")):
+        raise HTTPException(409, "Paste the posting before generating a resume.")
+    if app_row.status != "not_started" and not (app_row.library_id and app_row.status == "ready"):
         raise HTTPException(
             status_code=409,
             detail=f"application is {app_row.status!r}, not 'not_started'; "
                    "use /retry to re-run it",
         )
-    app_row.status = "queued"
-    app_row.error_message = None
-    app_row.updated_at = _utcnow()
-    session.add(app_row)
+    claim = session.execute(update(Application).where(
+        Application.id == app_row.id, Application.status == app_row.status,
+        Application.updated_at == app_row.updated_at
+    ).values(status="queued", resume_only=resume_only, error_message=None, updated_at=_utcnow()))
+    if not claim.rowcount:
+        raise HTTPException(409, "Application changed. Refresh before starting generation.")
     session.commit()
     session.refresh(app_row)
     detail = application_detail(session, app_row, job)
@@ -601,6 +655,8 @@ def update_content(
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     app_row, job = _get_app_and_job(session, application_id)
+    if app_row.status in PROCESSING_STATUSES or pipeline.is_live(application_id):
+        raise HTTPException(409, "Wait for the current operation to finish.")
     if body.resume is not None:
         try:
             resume_doc = ResumeDoc.model_validate(body.resume)
@@ -651,6 +707,9 @@ def update_content(
         )
         app_row.export_dir = str(export_dir)
         set_resume(app_row, resume_now)
+        guide_review.record(session, app_row, None, resume_now, get_master_profile(profile), get_parsed(job), export_dir)
+        if body.resume is not None or body.clean:
+            app_row.match_json = None
 
     session.add(app_row)
     session.commit()
@@ -692,7 +751,7 @@ def download_export(
     session: Session = Depends(get_session),
 ) -> FileResponse:
     app_row, _job = _get_app_and_job(session, application_id)
-    if kind not in EXPORT_KINDS:
+    if kind not in EXPORT_KINDS or (kind.startswith("cover_letter") and not app_row.cover_letter_md):
         raise HTTPException(status_code=404, detail=f"unknown export kind {kind!r}")
     if app_row.export_dir:
         base = Path(app_row.export_dir)
@@ -781,3 +840,141 @@ def delete_application(
     session.commit()
 
     return {"deleted": application_id}
+
+
+def library_call(fn, *args):
+    try:
+        return fn(*args)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/profiles/{profile_id}/library")
+def list_library(profile_id: int, session: Session = Depends(get_session)):
+    return library_call(library.catalog, session, profile_id)
+
+
+@router.post("/profiles/{profile_id}/library/preview")
+def library_preview(profile_id: int, doc: ResumeDoc, request: Request, session: Session = Depends(get_session)):
+    profile = library_call(library.owner, session, profile_id)
+    return library_call(library.preview, profile, doc, request.app.state.settings.data_dir)
+
+
+@router.post("/profiles/{profile_id}/library")
+def approve_resume(profile_id: int, body: library.Approval, request: Request, session: Session = Depends(get_session)):
+    return library_call(library.approve, session, profile_id, body, request.app.state.settings.data_dir)
+
+
+@router.delete("/profiles/{profile_id}/library/{entry_id}")
+def retire_resume(profile_id: int, entry_id: int, session: Session = Depends(get_session)):
+    library_call(library.retire, session, profile_id, entry_id)
+    session.commit()
+    return {"retired": True}
+
+
+@router.post("/applications/{application_id}/recommendations")
+def recommendations(application_id: int, body: PasteRequest, session: Session = Depends(get_session)):
+    with pipeline.live_run(application_id):
+        if not body.text.strip():
+            app, job = _get_app_and_job(session, application_id)
+            cached = json.loads(app.recommendation_json or "{}")
+            if cached.get("needs_paste") and not job.raw_text and cached.get("reason_code") == "rate_limit":
+                return dict(needs_paste=cached["needs_paste"], matches=[])
+        return library_call(library.recommendations, session, application_id, body.text)
+
+
+@router.post("/applications/{application_id}/reuse/{entry_id}")
+def reuse_resume(application_id: int, entry_id: int, request: Request, session: Session = Depends(get_session)):
+    with pipeline.live_run(application_id):
+        return library_call(library.reuse, session, application_id, entry_id, request.app.state.settings.data_dir)
+
+
+@router.post("/applications/{application_id}/materials")
+def materials(application_id: int, background_tasks: BackgroundTasks, request: Request, session: Session = Depends(get_session)):
+    app, _ = _get_app_and_job(session, application_id)
+    if not app.library_id or app.status != "ready" or app.cover_letter_md or pipeline.is_live(application_id):
+        raise HTTPException(409, "Choose a ready reused resume without a cover letter.")
+    library_call(pipeline.claim_materials, session, application_id)
+    pipeline.schedule_run(background_tasks, pipeline.generate_materials, application_id,
+                          request.app.state.engine, request.app.state.deepseek, True)
+    return {"status": "researching"}
+
+
+@router.post("/applications/{application_id}/guide")
+def review_guide(application_id: int, request: Request, session: Session = Depends(get_session)):
+    app, job = _get_app_and_job(session, application_id)
+    if not app.resume_json or app.status != "ready":
+        raise HTTPException(409, "Select a completed resume.")
+    profile = session.get(Profile, app.profile_id)
+    doc = get_resume(app)
+    size = settings_for(request.app.state.settings.data_dir, profile).get("page_size", "Letter")
+    pdf = render._render_pdf_bytes(render.render_resume_html(doc, app.template), size)
+    parsed = get_parsed(job)
+    app.guide_json = guide_review.measure(doc, get_master_profile(profile), parsed, pdf,
+                                          guide_review.comparable_posts(session, profile.id, parsed))
+    session.add(app)
+    session.commit()
+    return json.loads(app.guide_json)
+
+@router.post("/applications/{application_id}/match-again")
+def match_again(application_id: int, session: Session = Depends(get_session)):
+    with pipeline.live_run(application_id):
+        try:
+            return library.recommendations(session, application_id, retry=True)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/applications/{application_id}/cover")
+def cover(application_id: int, request: Request, background_tasks: BackgroundTasks,
+          session: Session = Depends(get_session)):
+    app, job = _get_app_and_job(session, application_id)
+    if not app.resume_json or not app.export_dir or not job.raw_text or pipeline.is_live(application_id):
+        raise HTTPException(409, "A resume and posting are required.")
+    claim = session.execute(update(Application).where(
+        Application.id == application_id, Application.status == "ready",
+        Application.version == app.version, Application.cover_letter_md.is_(None)
+    ).values(status="researching"))
+    if not claim.rowcount:
+        raise HTTPException(409, "Select a ready resume without a cover letter.")
+    session.commit()
+    pipeline.schedule_run(background_tasks, pipeline.cover_only, application_id,
+                          request.app.state.engine, request.app.state.deepseek)
+    return {"status": "researching"}
+
+
+class EmailAction(BaseModel):
+    kind: Literal["public", "hunter", "manual", "save", "sent", "remove"]
+    email: str = Field(default="", max_length=254)
+    name: str = Field(default="", max_length=150)
+    role: str = Field(default="", max_length=200)
+    domain: str = Field(default="", max_length=253)
+    subject: str = Field(default="", max_length=200)
+    body: str = Field(default="", max_length=4000)
+
+
+@router.get("/applications/{application_id}/emails")
+def email_panel(application_id: int, session: Session = Depends(get_session)):
+    app, job = _get_app_and_job(session, application_id)
+    return email_contacts.present(session, app, email_contacts.panel(session, app, job))
+
+
+_email_lock = Lock()
+_searching = set()
+
+
+@router.post("/applications/{application_id}/emails")
+def email_action(application_id: int, body: EmailAction, session: Session = Depends(get_session)):
+    with _email_lock:
+        if application_id in _searching:
+            raise HTTPException(409, "An outreach action is already running.")
+        _searching.add(application_id)
+    try:
+        with pipeline.live_run(application_id):
+            app, job = _get_app_and_job(session, application_id)
+            if app.status != "ready" or not app.resume_json:
+                raise HTTPException(409, "Choose a ready resume first.")
+            return library_call(email_contacts.change, session, app, job, body)
+    finally:
+        with _email_lock:
+            _searching.discard(application_id)

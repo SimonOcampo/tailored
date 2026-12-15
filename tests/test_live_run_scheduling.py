@@ -127,7 +127,7 @@ ENDPOINTS = {
     # name: (pipeline function the route schedules, request builder)
     "batch": ("process_application", lambda c, pid, aid: c.post(
         "/api/applications/batch",
-        json={"profile_id": pid, "jobs": [{"url": "https://jobs.example.com/b"}]})),
+        json={"profile_id": pid, "generate": True, "jobs": [{"url": "https://jobs.example.com/b"}]})),
     "paste": ("resume_after_paste", lambda c, pid, aid: c.post(
         f"/api/applications/{aid}/paste", json={"text": "posting text"})),
     "regenerate": ("regenerate_application", lambda c, pid, aid: c.post(

@@ -38,7 +38,7 @@ from backend.app.services.intake import IntakeResult
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "backend" / "app" / "fixtures"
 
 POSTING_TEXT = (
-    "Senior Backend Engineer at Northwind Labs. Python, FastAPI, PostgreSQL, "
+    "Senior Backend Engineer at Northwind Labs. Requirements: Python, FastAPI, PostgreSQL, "
     "event-driven pipelines. Remote friendly."
 )
 
@@ -60,7 +60,7 @@ def exports(monkeypatch) -> list[tuple[int, str]]:
     calls: list[tuple[int, str]] = []
 
     def fake_export(application_id, resume, cover_md, contact, template, data_dir,
-                    page_size="Letter"):
+                    page_size="Letter", *, resume_pdf=None):
         calls.append((application_id, page_size))
         out = Path(data_dir) / "exports" / str(application_id)
         out.mkdir(parents=True, exist_ok=True)
@@ -238,6 +238,7 @@ def test_mcp_save_tailored_resume_uses_the_owners_page_size(
             engine, people[name], f"https://jobs.example.com/{name}", POSTING_TEXT, "slate"
         )
         app_id = created["application_id"]
+        mcp_ops.save_parsed_posting(engine, app_id, json.loads((Path(__file__).parent / "golden" / "parsed_short.json").read_text()))
         result = mcp_ops.save_tailored_resume(
             engine, tmp_path, app_id, tailor["resume"], tailor["cover_letter_md"],
             tailor.get("tailoring_notes", ""),

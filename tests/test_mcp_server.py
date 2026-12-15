@@ -30,6 +30,8 @@ FIXTURES_DIR = PROJECT_ROOT / "backend" / "app" / "fixtures"
 SERVER_PATH = PROJECT_ROOT / "backend" / "mcp_server.py"
 
 EXPECTED_TOOLS = {
+    "resume_library", "preview_library_resume", "approve_resume", "retire_resume", "reuse_resume",
+    "match_job_url", "match_posting", "recommend_resumes", "generate_supporting_materials",
     "get_workflow_guide",
     "list_profiles",
     "get_master_profile",
@@ -50,7 +52,7 @@ EXPECTED_TOOLS = {
 }
 
 POSTING_TEXT = (
-    "Senior Backend Engineer at Northwind Labs. Python, FastAPI, PostgreSQL."
+    "Senior Backend Engineer at Northwind Labs. Requirements: Python, FastAPI, PostgreSQL."
 )
 
 QUEUE_URLS = [
@@ -188,6 +190,12 @@ async def _flow(tmp_path: Path, profile_id: int) -> None:
             assert master["profile_id"] == profile_id
             assert master["master_profile"]["experiences"]
 
+            free = _payload(await session.call_tool("match_posting", {
+                "profile_id": profile_id, "posting_text": POSTING_TEXT}))
+            assert free["matches"] == []
+            assert _payload(await session.call_tool("get_application", {
+                "application_id": free["application_id"]}))["status"] == "not_started"
+
             created = _payload(
                 await session.call_tool(
                     "create_application",
@@ -204,7 +212,7 @@ async def _flow(tmp_path: Path, profile_id: int) -> None:
             parsed = _payload(
                 await session.call_tool(
                     "save_parsed_posting",
-                    {"application_id": app_id, "parsed": _fixture("parse_posting")},
+                    {"application_id": app_id, "parsed": json.loads((Path(__file__).parent / "golden" / "parsed_short.json").read_text())},
                 )
             )
             assert parsed["company"] == "Northwind Labs"
@@ -234,6 +242,13 @@ async def _flow(tmp_path: Path, profile_id: int) -> None:
 
             pdf_path = Path(saved["export_dir"]) / "resume.pdf"
             assert pdf_path.read_bytes().startswith(b"%PDF")
+
+            approved = _payload(await session.call_tool("approve_resume", {
+                "profile_id": profile_id, "name": "Backend", "source_id": app_id}))
+            reused = _payload(await session.call_tool("reuse_resume", {
+                "application_id": free["application_id"], "entry_id": approved["id"]}))
+            assert reused["status"] == "ready"
+            assert not (Path(reused["export_dir"]) / "cover_letter.pdf").exists()
 
             # --- the batch-queue trio, through the same protocol layer ---
             # queue_jobs / next_pending_job / report_fetch_blocked cross

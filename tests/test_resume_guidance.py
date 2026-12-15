@@ -15,6 +15,9 @@ def test_both_generation_paths_receive_the_same_policy():
     guide = mcp_ops.get_workflow_guide()
     assert RESUME_GUIDE in guide
     assert keyword_reference() in guide
+    assert "closest role family by responsibilities" in RESUME_GUIDE
+    assert "at most one secondary family" in RESUME_GUIDE
+    assert "Evidence:" in RESUME_GUIDE
 
 
 def test_sheet_snapshot_preserves_role_qualifications_and_source():

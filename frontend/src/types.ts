@@ -46,10 +46,6 @@ export interface ApplicationEvent {
 export type PageSize = "Letter" | "A4";
 export type ExportKind =
   | "resume.pdf"
-  | "resume.html"
-  | "resume.txt"
-  | "resume.docx"
-  | "cover_letter.pdf"
   | "cover_letter.txt";
 
 // ---- contact ----
@@ -122,6 +118,10 @@ export interface ParsedPosting {
   title: string;
   company: string;
   company_domain?: string | null;
+  responsibilities?: string[];
+  location?: string | null;
+  work_arrangement?: string | null;
+  sources?: { requirement: string; quote: string }[];
   must_haves: string[];
   nice_to_haves: string[];
   keywords: string[];
@@ -257,7 +257,27 @@ export interface ProfileDetail {
   usage?: UsageInfo;
 }
 
+export interface Guide {
+  version: string;
+  warnings: string[];
+  errors: string[];
+  placement?: {
+    early: string[]; supported: string[]; demonstrated?: string[];
+    priorities?: string[]; present?: string[]; samples?: number; counts?: Record<string,number>;
+  };
+}
 export interface ApplicationSummary {
+  duplicate?: boolean;
+  recommendation?: {
+    matching?: boolean;
+    needs_paste?: string;
+    name?: string;
+    verdict?: string;
+    reason?: string;
+    pending_review?: boolean;
+  } | null;
+  library_id?: number | null;
+  has_resume?: boolean;
   id: number;
   profile_id: number;
   status: AppStatus;
@@ -276,7 +296,18 @@ export interface ApplicationSummary {
   last_activity_at: string;
 }
 
+export interface MatchRow {
+  category: "Responsibility" | "Required" | "Preferred" | "Keyword";
+  requirement: string;
+  profile: string;
+  resume: string;
+  status: "Covered" | "Review" | "Omitted" | "Profile gap" | "No exact match";
+}
+
 export interface ApplicationDetail extends ApplicationSummary {
+  guide?: Guide | null;
+  posting_text?: string | null;
+  match_report?: MatchRow[] | null;
   resume: ResumeDoc | null;
   cover_letter_md: string | null;
   tailoring_notes: string | null;
